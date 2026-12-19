@@ -1,0 +1,94 @@
+﻿param([string]$InstallDir = '')
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+if (-not $InstallDir) { $InstallDir = Join-Path $RepoRoot 'runtime' }
+
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+# 1) Copy host scripts
+foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','setup-host-admin.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
+    Copy-Item -Path (Join-Path "$RepoRoot\host" $f) -Destination (Join-Path $InstallDir $f) -Force
+}
+
+# 2) Generate config.json if absent (auto-detect installed paths)
+$cfgPath = Join-Path $InstallDir 'config.json'
+if (-not (Test-Path $cfgPath)) {
+    $cfg = Get-Content (Join-Path $RepoRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $vmrunCandidates = @(
+        "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe",
+        "C:\Program Files\VMware\VMware Workstation\vmrun.exe"
+    )
+    $foundVmrun = $vmrunCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($foundVmrun) { $cfg.vmrun_path = $foundVmrun }
+
+    $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+    if ($gitCmd) { $cfg.git_exe = $gitCmd.Source }
+
+    $t3Cand = Join-Path $env:LOCALAPPDATA "Programs\t3code\T3 Code (Beta).exe"
+    if (Test-Path $t3Cand) { $cfg.t3_exe = $t3Cand }
+
+    [System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "Created config: $cfgPath (please review paths before first launch)" -ForegroundColor Green
+}
+
+# 3) Generate dedicated SSH keypair (never committed)
+$keyPath = Join-Path $InstallDir "id_ed25519_agyguard"
+if (-not (Test-Path $keyPath)) {
+    cmd /c "ssh-keygen -q -t ed25519 -N `"`" -C `"agyguard-host@local`" -f `"$keyPath`""
+    if ($LASTEXITCODE -ne 0) { throw "ssh-keygen failed" }
+    Write-Host "Generated keypair: $keyPath" -ForegroundColor Green
+}
+
+$relayKeyPath = Join-Path $InstallDir "id_ed25519_relay"
+if (-not (Test-Path $relayKeyPath)) {
+    cmd /c "ssh-keygen -q -t ed25519 -N `"`" -C `"agyguard-relay@local`" -f `"$relayKeyPath`""
+    if ($LASTEXITCODE -ne 0) { throw "relay ssh-keygen failed" }
+    Write-Host "Generated relay keypair: $relayKeyPath" -ForegroundColor Green
+}
+
+# 4) Compile askpass.exe & windowless AgyGuard.exe launcher
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) { throw "csc.exe not found (.NET Framework 4.x required)" }
+
+& $csc /nologo /target:exe /optimize+ /out:(Join-Path $InstallDir "askpass.exe") (Join-Path $RepoRoot "host\askpass.cs")
+if ($LASTEXITCODE -ne 0) { throw "askpass.exe compile failed" }
+
+$launcherCs = Join-Path $InstallDir "AgyGuardLauncher.cs"
+$launcherCode = @"
+using System;
+using System.Diagnostics;
+class AgyGuardLauncher {
+    [STAThread]
+    static void Main() {
+        var psi = new ProcessStartInfo {
+            FileName = "powershell.exe",
+            Arguments = "-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"$(($InstallDir -replace '\\','\\'))\\agy-gui.ps1\"",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        Process.Start(psi);
+    }
+}
+"@
+[System.IO.File]::WriteAllText($launcherCs, $launcherCode, (New-Object System.Text.UTF8Encoding($false)))
+$exePath = Join-Path $InstallDir "AgyGuard.exe"
+& $csc /nologo /target:winexe /optimize+ /out:$exePath $launcherCs
+if ($LASTEXITCODE -ne 0) { throw "AgyGuard.exe compile failed" }
+Remove-Item $launcherCs -Force -ErrorAction SilentlyContinue
+
+# 5) Create Desktop shortcut
+$lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "AgyGuard.lnk"
+$ws = New-Object -ComObject WScript.Shell
+$sc = $ws.CreateShortcut($lnkPath)
+$sc.TargetPath = $exePath
+$sc.WorkingDirectory = $InstallDir
+$sc.Description = "AgyGuard Isolated Workspace Console"
+$sc.Save()
+
+Write-Host ""
+Write-Host "=== AgyGuard Installed ===" -ForegroundColor Cyan
+Write-Host "  Config  : $cfgPath"
+Write-Host "  Launcher: $exePath"
+Write-Host "  Shortcut: $lnkPath"
+Write-Host "  Next    : Review config.json, then run setup-host-admin.ps1 as Administrator (one time)."

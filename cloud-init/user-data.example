@@ -1,0 +1,64 @@
+#cloud-config
+users:
+  - name: "<VM_USER>"
+    shell: /bin/bash
+    groups: [adm, sudo]
+    lock_passwd: true
+    ssh_authorized_keys:
+      - "<SSH_PUBLIC_KEY>"
+    sudo: "ALL=(ALL) ALL"
+ssh_pwauth: false
+disable_root: true
+package_update: true
+packages:
+  - open-vm-tools
+  - open-vm-tools-desktop
+  - openssh-server
+  - curl
+  - git
+  - git-lfs
+  - jq
+  - ca-certificates
+  - ufw
+  - sudo
+  - nodejs
+  - npm
+  - cloud-guest-utils
+  # Optional browser desktop packages. Chromium may be delivered by Snap on Ubuntu 24.04.
+  - xfce4-minimal
+  - chromium-browser
+apt:
+  # Set http_proxy and https_proxy here for package or Snap downloads when required.
+  # http_proxy: "<HTTP_PROXY>"
+  # https_proxy: "<HTTP_PROXY>"
+# growpart is enabled so the root filesystem follows the expanded VMDK.
+growpart:
+  mode: auto
+write_files:
+  - path: /run/agyguard-sudo
+    owner: root:root
+    permissions: '0440'
+    content: |
+      <VM_USER> ALL=(ALL) NOPASSWD: /bin/bash /tmp/agy-boot/bootstrap-slot.sh
+runcmd:
+  - |
+    set -eu
+    trap 'rm -f /run/agyguard-sudo' EXIT
+    systemctl enable --now open-vm-tools
+    systemctl enable --now ssh
+    systemctl set-default multi-user.target
+    install -d -o <VM_USER> -g <VM_USER> /home/<VM_USER>/workdir
+    # Install sing-box from an approved source before selecting SOCKS5 mode.
+    # Keep this seed attached only for first boot. -WaitSeal detaches it automatically.
+    visudo -cf /run/agyguard-sudo
+    install -m 0440 /run/agyguard-sudo /etc/sudoers.d/99-agyguard-bootstrap
+    truncate -s 0 /etc/machine-id
+    rm -f /var/lib/dbus/machine-id
+    # Delete SSH host keys. Never truncate them: zero-byte keys break sshd -t and reset port 22.
+    rm -f /etc/ssh/ssh_host_*
+    cloud-init clean --logs
+    poweroff
+power_state:
+  mode: poweroff
+  timeout: 30
+  condition: true

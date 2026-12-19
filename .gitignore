@@ -1,0 +1,33 @@
+# Runtime and local configuration
+config.json
+state.json
+quota.json
+quota-history.csv
+*.dpapi
+
+# Credentials and generated binaries
+id_ed25519*
+*.key
+*.pub
+*.pem
+*.pfx
+*.exe
+*.ico
+
+# VM images, logs and transient working data
+*.vmx
+*.vmdk
+*.nvram
+*.iso
+*.log
+*.tmp
+bare/
+drop/
+shared_ro/
+__pycache__/
+_collab/
+_tmp/
+
+# Never commit a local Mihomo override
+host/mihomo-override.js
+mihomo/agy-vms-listeners.js
