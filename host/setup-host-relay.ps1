@@ -161,7 +161,8 @@ param(
     [Parameter(Mandatory)][ValidateRange(1, 100000)][int]$Slot,
     [switch]$Once,
     [ValidateRange(1, 60)][int]$PollSeconds = 5,
-    [ValidateRange(5, 120)][int]$HeartbeatSeconds = 15
+    [ValidateRange(5, 120)][int]$HeartbeatSeconds = 15,
+    [ValidateRange(0, 1440)][int]$IdleExitMinutes = 30
 )
 $ErrorActionPreference = 'Stop'
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -171,6 +172,7 @@ $PoolPath = Join-Path $RepoRoot 'pool.json'
 $LogDir = Join-Path $RepoRoot 'logs'
 $LogPath = Join-Path $LogDir "worker-$Slot.log"
 $PidPath = Join-Path $LogDir "worker-$Slot.pid"
+$MetricsPath = Join-Path $LogDir 'metrics.jsonl'
 $Branch = "relay/slot-$Slot"
 $RemoteRef = "refs/remotes/local-relay/$Branch"
 $StatusRef = "refs/heads/relay-status/slot-$Slot"
@@ -187,10 +189,37 @@ if (-not (Test-Path -LiteralPath (Join-Path $BarePath 'HEAD') -PathType Leaf)) {
     throw "Missing bare repository: $BarePath"
 }
 
+function Rotate-LogIfNeeded {
+    if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { return }
+    try {
+        if ((Get-Item -LiteralPath $LogPath).Length -gt 2MB) {
+            $keep = @(Get-Content -LiteralPath $LogPath -Tail 2000 -ErrorAction SilentlyContinue)
+            [IO.File]::WriteAllText($LogPath, ($keep -join [Environment]::NewLine) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        }
+    } catch {}
+}
+
 function Write-WorkerLog([string]$Text) {
     $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $line = "[$stamp] [Slot-$Slot] $Text"
     [IO.File]::AppendAllText($LogPath, $line + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+    # Rotate during long-running tasks as soon as the log crosses 2 MB.
+    Rotate-LogIfNeeded
+}
+
+function Append-Metric {
+    param([string]$Mode, [double]$DurationSec, [int]$TokensUsed, [int]$FilesChanged, [string]$Status)
+    $entry = [ordered]@{
+        ts = (Get-Date).ToUniversalTime().ToString('o')
+        repo = $Repo
+        slot = $Slot
+        mode = $Mode
+        duration_sec = [math]::Round($DurationSec, 1)
+        tokens_used = $TokensUsed
+        files_changed = $FilesChanged
+        status = $Status
+    } | ConvertTo-Json -Compress
+    [IO.File]::AppendAllText($MetricsPath, $entry + "`n", [Text.UTF8Encoding]::new($false))
 }
 
 function Invoke-GitBare {
@@ -263,6 +292,20 @@ function Get-SessionIdFromLines([string[]]$Lines) {
     return ''
 }
 
+function Get-TokensUsedFromLines([string[]]$Lines) {
+    for ($i = $Lines.Count - 1; $i -ge 0; $i--) {
+        $l = ([string]$Lines[$i]).Trim()
+        if ($l -match '(?i)(?:tokens[_ ]used|total[_ ]tokens)\s*[:=]?\s*([0-9][0-9,]*)') {
+            return [int]($Matches[1] -replace ',', '')
+        }
+        if ($l -match '(?i)^tokens\s+used$' -and ($i + 1) -lt $Lines.Count) {
+            $nxt = ([string]$Lines[$i + 1]).Trim()
+            if ($nxt -match '^([0-9][0-9,]*)$') { return [int]($Matches[1] -replace ',', '') }
+        }
+    }
+    return 0
+}
+
 function Get-RemoteBranchSha {
     $res = Invoke-GitWork -Arguments @('ls-remote', '--heads', 'local-relay', "refs/heads/$Branch")
     if ([string]::IsNullOrWhiteSpace($res.Text)) { return '' }
@@ -286,12 +329,14 @@ if (Test-Path -LiteralPath $PidPath -PathType Leaf) {
 
 $lastProcessedSha = ''
 $lastHeartbeat = [DateTime]::UtcNow.AddSeconds(-$HeartbeatSeconds)
+$lastActivity = [DateTime]::UtcNow
 $stateFile = Join-Path $LogDir "worker-$Slot.sha"
 if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
     $lastProcessedSha = (Get-Content -LiteralPath $stateFile -Raw -ErrorAction SilentlyContinue).Trim()
 }
 
 try {
+    Rotate-LogIfNeeded
     Write-WorkerLog "Worker started, listening on local-relay/$Branch"
     Publish-RelayStatus 'IDLE'
     $lastHeartbeat = [DateTime]::UtcNow
@@ -302,8 +347,14 @@ try {
             $fetch = Invoke-GitWork -Arguments @('fetch', 'local-relay', "+refs/heads/${Branch}:refs/remotes/local-relay/${Branch}")
             if ($fetch.Code -ne 0) { throw $fetch.Text }
 
-            $taskCheck = Invoke-GitWork -Arguments @('cat-file', '-e', "${RemoteRef}:.relay/CODEX_TASK.md") -AllowFailure
-            if ($taskCheck.Code -ne 0) {
+            # Model-agnostic task detection: prefer .relay/TASK.md, fallback to legacy .relay/CODEX_TASK.md
+            $taskRel = ''
+            if ((Invoke-GitWork -Arguments @('cat-file', '-e', "${RemoteRef}:.relay/TASK.md") -AllowFailure).Code -eq 0) {
+                $taskRel = '.relay/TASK.md'
+            } elseif ((Invoke-GitWork -Arguments @('cat-file', '-e', "${RemoteRef}:.relay/CODEX_TASK.md") -AllowFailure).Code -eq 0) {
+                $taskRel = '.relay/CODEX_TASK.md'
+            }
+            if (-not $taskRel) {
                 $lastProcessedSha = $remoteSha
                 [IO.File]::WriteAllText($stateFile, "$remoteSha`n", [Text.UTF8Encoding]::new($false))
                 Publish-RelayStatus 'IDLE'
@@ -313,10 +364,15 @@ try {
                 continue
             }
 
+            $taskStart = [DateTime]::UtcNow
+            $lastActivity = $taskStart
+            Rotate-LogIfNeeded
+
             $checkout = Invoke-GitWork -Arguments @('checkout', '-f', '-B', $Branch, $RemoteRef)
             if ($checkout.Code -ne 0) { throw $checkout.Text }
 
-            $taskPath = Join-Path $WorkDir '.relay\CODEX_TASK.md'
+            $taskPath = Join-Path $WorkDir ($taskRel -replace '/', '\')
+            $resultRel = if ($taskRel -eq '.relay/TASK.md') { '.relay/RESULT.md' } else { '.relay/CODEX_RESULT.md' }
             $sessionPath = Join-Path $WorkDir '.relay\LAST_SESSION_ID'
             $modeResume = $false
             if (Test-Path -LiteralPath $taskPath -PathType Leaf) {
@@ -327,15 +383,16 @@ try {
             if ($modeResume -and (Test-Path -LiteralPath $sessionPath -PathType Leaf)) {
                 $sessionId = (Get-Content -LiteralPath $sessionPath -Raw -ErrorAction SilentlyContinue).Trim()
             }
+            $modeLabel = if ($modeResume -and $sessionId) { 'resume' } else { 'fresh' }
 
             $runnerConfig = Join-Path $RootDir 'bin\runner.config.ps1'
             if (-not (Test-Path -LiteralPath $runnerConfig -PathType Leaf)) {
                 throw "Missing runner config: $runnerConfig"
             }
 
-            $shortPrompt = "Read .relay/CODEX_TASK.md and execute it. For any WSL2 C++/CMake/Ninja build, use native persistent path ~/${Repo}-build-${Slot} (never /tmp or /mnt/d) and wrap it with: flock /tmp/relay-wsl-build.lock ninja -C ~/${Repo}-build-${Slot} -j 4 (skip if no build graph). Ignore /backend-api/codex/models 401 noise. Write .relay/CODEX_RESULT.md strictly <= 500 chars with 4 sections: 改动文件列表, 核心变更点（3-5条）, 编译/测试命令与 Pass/Fail 结果, 未解决风险/阻塞点 (no big compile logs). Remove .relay/CODEX_TASK.md when done."
+            $shortPrompt = "Read ${taskRel} and execute it. For any WSL2 C++/CMake/Ninja build, use native persistent path ~/${Repo}-build-${Slot} (never /tmp or /mnt/d) and wrap it with: flock /tmp/relay-wsl-build.lock ninja -C ~/${Repo}-build-${Slot} -j 4 (skip if no build graph). Ignore /backend-api/codex/models 401 noise. Write ${resultRel} strictly <= 500 chars with 4 sections: 改动文件列表, 核心变更点（3-5条）, 编译/测试命令与 Pass/Fail 结果, 未解决风险/阻塞点 (no big compile logs). Do NOT delete ${taskRel} yourself; the worker removes it automatically."
 
-            Write-WorkerLog "Starting task sha=$($remoteSha.Substring(0, 7)) resume=$modeResume"
+            Write-WorkerLog "Starting task ($taskRel) sha=$($remoteSha.Substring(0, 7)) mode=$modeLabel"
             Publish-RelayStatus 'RUNNING'
             $lastHeartbeat = [DateTime]::UtcNow
 
@@ -379,7 +436,10 @@ try {
             $jobError = $null
             if ($job.ChildJobs.Count -gt 0) { $jobError = $job.ChildJobs[0].JobStateInfo.Reason }
             Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+            $tokensUsed = Get-TokensUsedFromLines $allLines.ToArray()
+            $elapsedSec = ([DateTime]::UtcNow - $taskStart).TotalSeconds
             if ($jobState -eq 'Failed' -or $jobError) {
+                Append-Metric -Mode $modeLabel -DurationSec $elapsedSec -TokensUsed $tokensUsed -FilesChanged 0 -Status 'error'
                 throw "Runner failed: $jobError"
             }
 
@@ -391,27 +451,38 @@ try {
                 Remove-Item -LiteralPath $sessionPath -Force -ErrorAction SilentlyContinue
             }
 
-            $resultPath = Join-Path $WorkDir '.relay\CODEX_RESULT.md'
-            if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
-                throw 'Runner completed without writing .relay/CODEX_RESULT.md'
+            $resPrimary = Join-Path $WorkDir '.relay\RESULT.md'
+            $resLegacy = Join-Path $WorkDir '.relay\CODEX_RESULT.md'
+            if (-not (Test-Path -LiteralPath $resPrimary -PathType Leaf) -and -not (Test-Path -LiteralPath $resLegacy -PathType Leaf)) {
+                Append-Metric -Mode $modeLabel -DurationSec $elapsedSec -TokensUsed $tokensUsed -FilesChanged 0 -Status 'error'
+                throw 'Runner completed without writing .relay/RESULT.md or .relay/CODEX_RESULT.md'
             }
-            if (Test-Path -LiteralPath $taskPath -PathType Leaf) {
-                Remove-Item -LiteralPath $taskPath -Force -ErrorAction SilentlyContinue
+            # Worker always cleans up task files itself (saves agent retries)
+            foreach ($tf in @((Join-Path $WorkDir '.relay\TASK.md'), (Join-Path $WorkDir '.relay\CODEX_TASK.md'))) {
+                if (Test-Path -LiteralPath $tf -PathType Leaf) { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue }
             }
 
             $null = Invoke-GitWork -Arguments @('add', '-A', '--', ':!.relay/LAST_SESSION_ID')
             $null = Invoke-GitWork -Arguments @('commit', '--allow-empty', '-m', "relay: slot-$Slot result")
             $null = Invoke-GitWork -Arguments @('push', 'local-relay', "HEAD:refs/heads/$Branch")
             $pushedSha = (Invoke-GitWork -Arguments @('rev-parse', 'HEAD')).Text.Trim()
+            $changedFiles = @((Invoke-GitWork -Arguments @('diff', '--name-only', 'HEAD~1', 'HEAD') -AllowFailure).Text -split '\r?\n' | Where-Object { $_ -match '\S' }).Count
+            Append-Metric -Mode $modeLabel -DurationSec $elapsedSec -TokensUsed $tokensUsed -FilesChanged $changedFiles -Status 'ok'
             $lastProcessedSha = $pushedSha
+            $lastActivity = [DateTime]::UtcNow
             [IO.File]::WriteAllText($stateFile, "$pushedSha`n", [Text.UTF8Encoding]::new($false))
-            Write-WorkerLog "Result pushed to $Branch ($($pushedSha.Substring(0, 7)))"
+            Write-WorkerLog "Result pushed to $Branch ($($pushedSha.Substring(0, 7))) tokens=$tokensUsed dur=$([math]::Round($elapsedSec,1))s"
             Publish-RelayStatus 'IDLE'
             $lastHeartbeat = [DateTime]::UtcNow
             if ($Once) { break }
         }
         else {
             if ($Once) { break }
+            if ($IdleExitMinutes -gt 0 -and (([DateTime]::UtcNow - $lastActivity).TotalMinutes -ge $IdleExitMinutes)) {
+                Write-WorkerLog "Idle timeout (${IdleExitMinutes}m) reached; exiting to free RAM (post-receive will wake on next push)"
+                Publish-RelayStatus 'IDLE'
+                break
+            }
             if (([DateTime]::UtcNow - $lastHeartbeat).TotalSeconds -ge $HeartbeatSeconds) {
                 Publish-RelayStatus 'IDLE'
                 $lastHeartbeat = [DateTime]::UtcNow

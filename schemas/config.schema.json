@@ -44,6 +44,8 @@
     "base_tunnel_port": { "$ref": "#/$defs/port" },
     "cooldown_hours": { "type": "number", "minimum": 0 },
     "slots": { "type": "integer", "minimum": 1, "maximum": 256 },
+    "vm_memory_mb": { "type": "integer", "minimum": 1024, "maximum": 262144, "default": 4096 },
+    "vm_cpu_count": { "type": "integer", "minimum": 1, "maximum": 128, "default": 4 },
     "proxy_group_pattern": { "type": "string", "minLength": 1 },
     "ssh_port": { "$ref": "#/$defs/port" },
     "delay_test_url": { "type": "string", "minLength": 1 },
@@ -133,6 +135,8 @@
       "properties": {
         "cooldown_hours": { "type": "number", "minimum": 0 },
         "slots": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "vm_memory_mb": { "type": "integer", "minimum": 1024, "maximum": 262144, "default": 4096 },
+        "vm_cpu_count": { "type": "integer", "minimum": 1, "maximum": 128, "default": 4 },
         "base_tunnel_port": { "$ref": "#/$defs/port" },
         "ssh_port": { "$ref": "#/$defs/port" },
         "delay_test_url": { "type": "string" },
@@ -141,14 +145,16 @@
     },
     "slotsOverride": {
       "type": "object",
-      "propertyNames": { "pattern": "^[1-9][0-9]*$" },
+      "propertyNames": { "pattern": "^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$" },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "proxy_port": { "$ref": "#/$defs/port" },
           "tunnel_port": { "$ref": "#/$defs/port" },
-          "vmx": { "type": "string" }
+          "vmx": { "type": "string" },
+          "memory_mb": { "type": "integer", "minimum": 1024, "maximum": 262144 },
+          "cpu_count": { "type": "integer", "minimum": 1, "maximum": 128 }
         }
       }
     }

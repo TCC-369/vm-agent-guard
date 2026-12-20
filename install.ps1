@@ -6,9 +6,15 @@ if (-not $InstallDir) { $InstallDir = Join-Path $RepoRoot 'runtime' }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-# 1) Copy host scripts
-foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','git-only-gate.py','sync-ssh-config.ps1','setup-host-admin.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
+# 1) Copy host scripts & guest relay tools
+foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','git-only-gate.py','sync-ssh-config.ps1','setup-host-admin.ps1','setup-host-relay.ps1','install-git-gate.ps1','connect-vm-relay.ps1','connect-agent-gateway.ps1','build-icon.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
     Copy-Item -Path (Join-Path "$RepoRoot\host" $f) -Destination (Join-Path $InstallDir $f) -Force
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'guest') | Out-Null
+Copy-Item -Path (Join-Path $RepoRoot 'guest\*') -Destination (Join-Path $InstallDir 'guest') -Force
+if (Test-Path -LiteralPath (Join-Path $RepoRoot 'assets\agyguard-icon.png')) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'assets') | Out-Null
+    Copy-Item -Path (Join-Path $RepoRoot 'assets\agyguard-icon.png') -Destination (Join-Path $InstallDir 'assets\agyguard-icon.png') -Force
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'adapters') | Out-Null
 Copy-Item -Path (Join-Path $RepoRoot 'adapters\*.json') -Destination (Join-Path $InstallDir 'adapters') -Force
@@ -58,7 +64,9 @@ if (-not (Test-Path $relayKeyPath)) {
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { throw "csc.exe not found (.NET Framework 4.x required)" }
 
-& $csc /nologo /target:exe /optimize+ /out:(Join-Path $InstallDir "askpass.exe") (Join-Path $RepoRoot "host\askpass.cs")
+$askpassOut = Join-Path $InstallDir "askpass.exe"
+$askpassSrc = Join-Path $RepoRoot "host\askpass.cs"
+& $csc /nologo /target:exe /optimize+ "/out:$askpassOut" "$askpassSrc"
 if ($LASTEXITCODE -ne 0) { throw "askpass.exe compile failed" }
 
 $launcherCs = Join-Path $InstallDir "AgyGuardLauncher.cs"
@@ -79,19 +87,40 @@ class AgyGuardLauncher {
 }
 "@
 [System.IO.File]::WriteAllText($launcherCs, $launcherCode, (New-Object System.Text.UTF8Encoding($false)))
+$icoPath = Join-Path $InstallDir "AgyGuard.ico"
+$icoV2Path = Join-Path $InstallDir "AgyGuard-v2.ico"
+$srcPng = Join-Path $InstallDir "assets\agyguard-icon.png"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InstallDir "build-icon.ps1") -OutputPath $icoPath -SourcePng $srcPng
+if ($LASTEXITCODE -ne 0) { throw "AgyGuard.ico generation failed" }
+Copy-Item -LiteralPath $icoPath -Destination $icoV2Path -Force
+
 $exePath = Join-Path $InstallDir "AgyGuard.exe"
-& $csc /nologo /target:winexe /optimize+ /out:$exePath $launcherCs
+& $csc /nologo /target:winexe /optimize+ "/win32icon:$icoV2Path" "/out:$exePath" "$launcherCs"
 if ($LASTEXITCODE -ne 0) { throw "AgyGuard.exe compile failed" }
 Remove-Item $launcherCs -Force -ErrorAction SilentlyContinue
 
-# 5) Create Desktop shortcut
-$lnkPath = Join-Path ([Environment]::GetFolderPath("Desktop")) "AgyGuard.lnk"
+# 5) Create Desktop shortcut (update user Desktop + Public Desktop if present, versioned icon filename busts Windows Explorer icon cache)
 $ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut($lnkPath)
-$sc.TargetPath = $exePath
-$sc.WorkingDirectory = $InstallDir
-$sc.Description = "AgyGuard Isolated Workspace Console"
-$sc.Save()
+$desktopTargets = @((Join-Path ([Environment]::GetFolderPath("Desktop")) "AgyGuard.lnk"))
+$publicDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+if ($publicDesktop -and (Test-Path -LiteralPath $publicDesktop -PathType Container)) {
+    $desktopTargets += (Join-Path $publicDesktop "AgyGuard.lnk")
+}
+foreach ($lnkPath in ($desktopTargets | Select-Object -Unique)) {
+    $sc = $ws.CreateShortcut($lnkPath)
+    $sc.TargetPath = $exePath
+    $sc.WorkingDirectory = $InstallDir
+    $sc.IconLocation = "$icoV2Path,0"
+    $sc.Description = "AgyGuard Multi-Agent Isolated Workspace Console"
+    $sc.Save()
+}
+
+# Notify Windows Shell to refresh desktop/taskbar icon immediately
+try {
+    Add-Type -Namespace AgyShell -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);' -ErrorAction SilentlyContinue
+    [AgyShell.Native]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+} catch {}
+try { & "$env:SystemRoot\System32\ie4uinit.exe" -show 2>$null | Out-Null } catch {}
 
 Write-Host ""
 Write-Host "=== AgyGuard Installed ===" -ForegroundColor Cyan

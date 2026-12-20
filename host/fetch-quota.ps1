@@ -1,6 +1,6 @@
 ﻿param(
-    [Parameter(Mandatory)][ValidateRange(1,5)][int]$Slot,
-    [ValidateSet('boot','shutdown','manual')][string]$Event = 'manual',
+    [Parameter(Mandatory)][ValidateRange(1,256)][int]$Slot,
+    [ValidateSet('boot','shutdown','manual','auto')][string]$Event = 'manual',
     [int]$WaitSeconds = 0
 )
 

@@ -88,8 +88,14 @@ while (( elapsed < timeout_sec )); do
     if [[ -n "$remote_hash" && "$remote_hash" != "$base_hash" ]]; then
       echo "[relay-wait] slot-${slot} pushed result (${remote_hash:0:7}); syncing..."
       GIT_LFS_SKIP_SMUDGE=1 git reset --hard "$local_ref" -q
-      echo "========== .relay/CODEX_RESULT.md =========="
-      cat .relay/CODEX_RESULT.md 2>/dev/null || echo "(missing .relay/CODEX_RESULT.md)"
+      echo "========== .relay/RESULT.md =========="
+      if [[ -f .relay/RESULT.md ]]; then
+        cat .relay/RESULT.md
+      elif [[ -f .relay/CODEX_RESULT.md ]]; then
+        cat .relay/CODEX_RESULT.md
+      else
+        echo "(missing .relay/RESULT.md)"
+      fi
       relay-pick --release "$slot" --force --remote "$remote" 2>/dev/null || true
       exit 0
     fi

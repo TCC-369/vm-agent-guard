@@ -8,10 +8,12 @@ $ConfigFile  = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } elseif (Test-P
 $cfg         = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
 $DataDir     = Split-Path -Parent $ConfigFile
 
-$GuardScript     = Join-Path $PSScriptRoot "vm-guard.ps1"
-$CloneScript     = Join-Path $PSScriptRoot "clone-vm.ps1"
-$FetchScript     = Join-Path $PSScriptRoot "fetch-quota.ps1"
-$BootstrapScript = Join-Path $PSScriptRoot "bootstrap-vm.ps1"
+$GuardScript          = Join-Path $PSScriptRoot "vm-guard.ps1"
+$CloneScript          = Join-Path $PSScriptRoot "clone-vm.ps1"
+$FetchScript          = Join-Path $PSScriptRoot "fetch-quota.ps1"
+$BootstrapScript      = Join-Path $PSScriptRoot "bootstrap-vm.ps1"
+$ConnectRelayScript   = Join-Path $PSScriptRoot "connect-vm-relay.ps1"
+$ConnectGatewayScript = Join-Path $PSScriptRoot "connect-agent-gateway.ps1"
 $StateFile       = Join-Path $DataDir "state.json"
 $QuotaFile       = Join-Path $DataDir "quota.json"
 $CredFile        = Join-Path $DataDir "vm-cred.dpapi"
@@ -41,10 +43,14 @@ if (-not $FrontendAdapter) {
 $script:FrontendAdapter = $FrontendAdapter
 $script:FrontendAdapterId = [string]$FrontendAdapter.id
 $script:FrontendLabel = [string]$FrontendAdapter.label
-$PipeName    = if ($cfg.mihomo_pipe_name) { [string]$cfg.mihomo_pipe_name } else { $PipeName }
-$DelayUrl    = if ($cfg.delay_test_url -and $cfg.delay_test_url -notlike "<*>") { [string]$cfg.delay_test_url } else { $DelayUrl }
-$SlotCount   = [int]$cfg.slots
-$CooldownHrs = [double]$cfg.cooldown_hours
+$PipeName    = if ($cfg.mihomo_pipe_name) { [string]$cfg.mihomo_pipe_name } else { "MihomoParty\mihomo" }
+$DelayUrl    = if ($cfg.delay_test_url -and $cfg.delay_test_url -notlike "<*>") { [string]$cfg.delay_test_url } else { "http://www.gstatic.com/generate_204" }
+$SlotCount   = if ($cfg.slots -and [int]$cfg.slots -gt 0) { [int]$cfg.slots } else { 5 }
+$AutoProxyGroupDiscovery = -not [bool]$cfg.proxy_group_pattern
+$CooldownHrs = if ($null -ne $cfg.cooldown_hours) { [double]$cfg.cooldown_hours } else { 6 }
+$SubnetPrefix = if ($cfg.subnet_prefix) { [string]$cfg.subnet_prefix } else { "192.168.187" }
+$BaseProxyPort = if ($cfg.base_proxy_port -and [int]$cfg.base_proxy_port -gt 0) { [int]$cfg.base_proxy_port } else { 17890 }
+$BaseTunnelPort = if ($cfg.base_tunnel_port -and [int]$cfg.base_tunnel_port -gt 0) { [int]$cfg.base_tunnel_port } else { 13770 }
 
 $SlotMeta = @{}
 foreach ($i in 1..$SlotCount) {
@@ -52,10 +58,10 @@ foreach ($i in 1..$SlotCount) {
     $SlotMeta[$i] = @{
         Name   = "Slot $i · .$((10 + $i))"
         Group  = $grpPattern.Replace("{slot}", "$i")
-        Vmx    = Join-Path ([string]$cfg.vm_root) "agy-vm-$i\agy-vm-$i.vmx"
-        Ip     = "$($cfg.subnet_prefix).$((10 + $i))"
-        Tunnel = [int]$cfg.base_tunnel_port + $i
-        Proxy  = [int]$cfg.base_proxy_port + $i
+        Vmx    = if ($cfg.vm_root) { Join-Path ([string]$cfg.vm_root) "agy-vm-$i\agy-vm-$i.vmx" } else { "" }
+        Ip     = "$SubnetPrefix.$((10 + $i))"
+        Tunnel = $BaseTunnelPort + $i
+        Proxy  = $BaseProxyPort + $i
     }
 }
 $script:ActiveProc = $null
@@ -66,9 +72,14 @@ $script:NextStep   = $null
 $script:QuotaProc  = $null
 $script:QuotaOut   = $null
 $script:QuotaErr   = $null
+$script:QuotaSlot  = 0
+$script:QuotaStartedAt  = $null
+$script:QuotaTimeoutSec = 45
+$script:AutoQuotaFetched = @{}
 $script:LastDetail = ""
 $script:SuppressSlotChange = $false
 $script:SlotNodes = @{}
+$script:NodeDelays = @{}
 
 # ===== 色彩辅助 =====
 $BrushConv = New-Object System.Windows.Media.BrushConverter
@@ -132,9 +143,24 @@ function Format-ResetHint([string]$ResetUtc, [double]$Percent = 100) {
     } catch { return "" }
 }
 
+$script:PipeName = $PipeName
+function Resolve-MihomoPipe {
+    if ($script:PipeName -and (Test-Path "\\.\pipe\$($script:PipeName)")) { return $script:PipeName }
+    $candidates = @($script:PipeName, 'MihomoParty\mihomo', 'Sparkle\mihomo', 'verge-mihomo', 'mihomo') | Where-Object { $_ } | Select-Object -Unique
+    foreach ($c in $candidates) {
+        if (Test-Path "\\.\pipe\$c") { $script:PipeName = $c; return $c }
+    }
+    try {
+        $found = Get-ChildItem '\\.\pipe\' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)mihomo|verge-mihomo|clash' } | Select-Object -First 1
+        if ($found) { $script:PipeName = $found.Name; return $found.Name }
+    } catch {}
+    return $script:PipeName
+}
+
 function Invoke-MihomoPipe([string]$Method, [string]$Path, [string]$Body = "") {
     try {
-        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
+        $activePipe = Resolve-MihomoPipe
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $activePipe, [System.IO.Pipes.PipeDirection]::InOut)
         $pipe.Connect(1500)
         $bodyBytes = if ($Body) { [System.Text.Encoding]::UTF8.GetBytes($Body) } else { [byte[]]@() }
         $hdr = "$Method $Path HTTP/1.1`r`nHost: localhost`r`nConnection: close`r`n"
@@ -163,10 +189,80 @@ function Invoke-MihomoPipe([string]$Method, [string]$Path, [string]$Body = "") {
     }
 }
 
-function Get-GroupInfo([string]$GroupName) {
-    $r = Invoke-MihomoPipe "GET" ("/proxies/" + [System.Uri]::EscapeDataString($GroupName))
+$script:SelectorGroups = $null
+function Get-AllSelectorGroups {
+    if ($null -ne $script:SelectorGroups) { return $script:SelectorGroups }
+    $r = Invoke-MihomoPipe "GET" "/proxies"
+    $list = @()
     if ($r.Ok -and $r.Body) {
-        try { return ($r.Body | ConvertFrom-Json) } catch { return $null }
+        try {
+            $obj = $r.Body | ConvertFrom-Json
+            if ($obj -and $obj.proxies) {
+                foreach ($p in $obj.proxies.PSObject.Properties) {
+                    if ($p.Value.type -eq "Selector") { $list += [string]$p.Name }
+                }
+            }
+        } catch {}
+    }
+    $script:SelectorGroups = $list
+    return $list
+}
+
+function Get-SelectorGroupForSlot([int]$SlotHint) {
+    if ($SlotHint -le 0) { return $null }
+    $selectors = @(Get-AllSelectorGroups)
+    if ($selectors.Count -eq 0) { return $null }
+
+    $usable = @($selectors | Where-Object {
+        $_ -and $_ -notmatch '(?i)^(GLOBAL|DIRECT|REJECT|PASS|FINAL)$'
+    })
+    if ($usable.Count -eq 0) { $usable = $selectors }
+
+    $slotPattern = '(?i)(?:^|[^0-9])(?:vm|slot)[-_ ]*' + $SlotHint + '(?:$|[^0-9])'
+    $matched = @($usable | Where-Object { $_ -match $slotPattern })
+    if ($matched.Count -gt 0) { return [string]$matched[0] }
+
+    $named = @()
+    $namedSlots = @{}
+    foreach ($name in $usable) {
+        if ($name -match '(?i)(?:^|[^0-9])(?:vm|slot)[-_ ]*([0-9]+)(?:$|[^0-9])') {
+            $named += [string]$name
+            $namedSlots[[int]$Matches[1]] = $true
+        }
+    }
+    $ordered = @($usable | Where-Object { $named -notcontains $_ })
+    if ($ordered.Count -eq 0) { $ordered = $usable }
+
+    # Configurations with arbitrary group names are mapped deterministically by
+    # selector order after named slot groups have been removed from consideration.
+    $ordinal = 0
+    for ($slot = 1; $slot -le $SlotHint; $slot++) {
+        if (-not $namedSlots.ContainsKey($slot)) { $ordinal++ }
+    }
+    $index = $ordinal - 1
+    if ($index -ge 0 -and $index -lt $ordered.Count) { return [string]$ordered[$index] }
+    return [string]$ordered[0]
+}
+
+function Get-GroupInfo([string]$GroupName, [int]$SlotHint = 0) {
+    $names = [System.Collections.Generic.List[string]]::new()
+    if ($SlotHint -gt 0) {
+        $autoName = Get-SelectorGroupForSlot $SlotHint
+        if ($AutoProxyGroupDiscovery -and $autoName) { [void]$names.Add($autoName) }
+    }
+    if ($GroupName -and -not $names.Contains($GroupName)) { [void]$names.Add($GroupName) }
+    if ($SlotHint -gt 0 -and $autoName -and -not $names.Contains($autoName)) { [void]$names.Add($autoName) }
+    foreach ($name in $names) {
+        $r = Invoke-MihomoPipe "GET" ("/proxies/" + [System.Uri]::EscapeDataString($name))
+        if ($r.Ok -and $r.Body) {
+            try {
+                $info = $r.Body | ConvertFrom-Json
+                if ($SlotHint -gt 0 -and $SlotMeta[$SlotHint] -and $SlotMeta[$SlotHint].Group -ne $name) {
+                    $SlotMeta[$SlotHint].Group = $name
+                }
+                return $info
+            } catch {}
+        }
     }
     return $null
 }
@@ -583,7 +679,7 @@ function Read-VmCredDpapi {
                         </Border>
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="AgyGuard" FontSize="17" FontWeight="Bold" Foreground="#F1F5F9" />
-                            <TextBlock Text="ISOLATED WORKSPACE" FontSize="8.8" Foreground="#6C7589" Margin="0,-1,0,0" />
+                            <TextBlock Text="MULTI-AGENT ISOLATED WORKSPACE" FontSize="8.6" Foreground="#6C7589" Margin="0,-1,0,0" />
                         </StackPanel>
                     </StackPanel>
 
@@ -790,6 +886,25 @@ function Read-VmCredDpapi {
                     <Button x:Name="BtnSetupKey" Grid.Column="6" Content="配免密" Style="{StaticResource GlassBtn}" Height="29" FontSize="11.2" />
                 </Grid>
 
+                <!-- 通用 Agent 通道与一键接力打通 -->
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="86" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="86" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="CmbAgent" Style="{StaticResource DarkCombo}" Height="34" FontSize="12" SelectedIndex="0">
+                        <ComboBoxItem Content="Codex / GPT" Tag="openai-codex" />
+                        <ComboBoxItem Content="Claude Code" Tag="claude-code" />
+                        <ComboBoxItem Content="Gemini / AGY" Tag="gemini-agy" />
+                        <ComboBoxItem Content="自定义网关 / CLI (Magpie 等)" Tag="custom-cli" />
+                    </ComboBox>
+                    <Button x:Name="BtnConnectAgent" Grid.Column="2" Content="接入 Agent" Style="{StaticResource GlassBtn}" Height="34" FontSize="11.2" Foreground="#93C5FD" />
+                    <Button x:Name="BtnRelaySetup" Grid.Column="4" Content="一键打通" Style="{StaticResource GlassBtn}" Height="34" FontSize="11.2" Foreground="#34D399" />
+                </Grid>
+
                 <!-- 底部快捷栏 -->
                 <Grid Margin="0,0,0,12">
                     <Grid.ColumnDefinitions>
@@ -831,6 +946,10 @@ $xamlStr = $xaml.OuterXml.Replace("#0AEC4899", "#0AEC4899")
 $reader = New-Object System.Xml.XmlNodeReader $xamlClean
 $window = [Windows.Markup.XamlReader]::Load($reader)
 
+$BuildIconScript = Join-Path $PSScriptRoot "build-icon.ps1"
+if (-not (Test-Path $IconPath) -and (Test-Path $BuildIconScript)) {
+    try { & $BuildIconScript -OutputPath $IconPath | Out-Null } catch {}
+}
 if (Test-Path $IconPath) {
     try { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create([Uri]::new($IconPath)) } catch {}
 }
@@ -844,6 +963,7 @@ $names = @(
     "BarGem5h","TxtGem5hPct","TxtGem5hRst","BarGemWk","TxtGemWkPct","TxtGemWkRst",
     "Bar3p5h","Txt3p5hPct","Txt3p5hRst","Bar3pWk","Txt3pWkPct","Txt3pWkRst",
     "BtnStart","BtnStop","ChkNoGui","ChkForce","BtnTerminal","BtnSetupKey",
+    "CmbAgent","BtnConnectAgent","BtnRelaySetup",
     "BtnT3","BtnTunnel","BtnRefresh","BdToast","DotToast","TxtToast"
 )
 foreach ($n in $names) {
@@ -1099,8 +1219,9 @@ function Update-QuotaView([int]$Slot) {
         Set-BarState $uiBar3pWk  $uiTxt3pWkPct  $uiTxt3pWkRst  $null $b3pOk
         return
     }
-    if ($q.Event) {
-        $uiTxtQuotaSrc.Text = [string]$q.Event
+    $evKey = if ($q.Event) { ([string]$q.Event).ToLowerInvariant() } else { "" }
+    if ($evKey -eq "shutdown") {
+        $uiTxtQuotaSrc.Text = "关机前"
         $uiBdQuotaSrc.Visibility = "Visible"
     } else {
         $uiBdQuotaSrc.Visibility = "Collapsed"
@@ -1149,9 +1270,10 @@ function Get-SelectedNodeName {
 }
 
 function Refresh-SlotNodeMap {
+    $script:SelectorGroups = $null
     $map = @{}
     foreach ($i in 1..$SlotCount) {
-        $info = Get-GroupInfo $SlotMeta[$i].Group
+        $info = Get-GroupInfo $SlotMeta[$i].Group $i
         $map[$i] = if ($info -and $info.now) { [string]$info.now } else { "" }
     }
     $script:SlotNodes = $map
@@ -1159,7 +1281,7 @@ function Refresh-SlotNodeMap {
 
 function Refresh-Nodes {
     $slot = Get-Slot
-    $info = Get-GroupInfo $SlotMeta[$slot].Group
+    $info = Get-GroupInfo $SlotMeta[$slot].Group $slot
     $uiCmbNode.Items.Clear()
     if ($info -and $info.all) {
         $selIdx = 0
@@ -1171,11 +1293,24 @@ function Refresh-Nodes {
             }
             $cbi = New-Object System.Windows.Controls.ComboBoxItem
             $cbi.Tag = [string]$n
+            $delaySuffix = ""
+            $delayColor = $null
+            if ($script:NodeDelays.ContainsKey([string]$n)) {
+                $dVal = [int]$script:NodeDelays[[string]$n]
+                if ($dVal -gt 0) {
+                    $delaySuffix = "   · ${dVal} ms"
+                    $delayColor = if ($dVal -lt 150) { $bGreen } elseif ($dVal -lt 350) { $bAmber } else { $bRed }
+                } else {
+                    $delaySuffix = "   · 超时"
+                    $delayColor = $bRed
+                }
+            }
             if ($usedBy.Count -gt 0) {
-                $cbi.Content = "$n   [$($usedBy -join '/') 已用]"
+                $cbi.Content = "$n$delaySuffix   [$($usedBy -join '/') 已用]"
                 $cbi.Foreground = $bAmber
             } else {
-                $cbi.Content = [string]$n
+                $cbi.Content = "$n$delaySuffix"
+                if ($delayColor) { $cbi.Foreground = $delayColor }
             }
             [void]$uiCmbNode.Items.Add($cbi)
             if ($n -eq $info.now) { $selIdx = $idx }
@@ -1188,7 +1323,7 @@ function Refresh-Nodes {
     } else {
         $cbi = New-Object System.Windows.Controls.ComboBoxItem
         $cbi.Tag = ""
-        $cbi.Content = "（未连上 Mihomo）"
+        $cbi.Content = "（未检测到 Mihomo · 其他梯子请在配置改 proxy_mode: socks5/none）"
         [void]$uiCmbNode.Items.Add($cbi)
         $uiCmbNode.SelectedIndex = 0
         $uiCmbNode.IsEnabled = $false
@@ -1301,9 +1436,13 @@ function Run-Bg([string]$Tag, [string]$Script, [string[]]$ArgsArr, [scriptblock]
 }
 
 function Start-QuotaBg([int]$Slot, [string]$Event, [int]$WaitSeconds) {
+    if ($QuotaProvider -eq "none") { return }
     if ($script:QuotaProc -and -not $script:QuotaProc.HasExited) { return }
     $script:QuotaOut = [System.IO.Path]::GetTempFileName()
     $script:QuotaErr = [System.IO.Path]::GetTempFileName()
+    $script:QuotaSlot = $Slot
+    $script:QuotaStartedAt = [DateTime]::UtcNow
+    $script:QuotaTimeoutSec = [math]::Max(45, $WaitSeconds + 45)
     $argStr = "-NoProfile -ExecutionPolicy Bypass -Command `"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new(`$false); `$OutputEncoding=[System.Text.UTF8Encoding]::new(`$false); & '$($FetchScript -replace "'","''")' -Slot $Slot -Event $Event -WaitSeconds $WaitSeconds`""
     $script:QuotaProc = Start-Process -FilePath "powershell.exe" -ArgumentList $argStr -WindowStyle Hidden -PassThru -RedirectStandardOutput $script:QuotaOut -RedirectStandardError $script:QuotaErr
     if ($WaitSeconds -gt 0) {
@@ -1313,27 +1452,55 @@ function Start-QuotaBg([int]$Slot, [string]$Event, [int]$WaitSeconds) {
     }
 }
 
+function Try-AutoFetchQuota([int]$Slot) {
+    if ($QuotaProvider -eq "none") { return }
+    if ($script:AutoQuotaFetched.ContainsKey($Slot)) { return }
+    $meta = $SlotMeta[$Slot]
+    if (-not $meta -or -not (Test-Path $meta.Vmx)) { return }
+    $running = @((& $Vmrun list 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" })
+    if ($running -notcontains $meta.Vmx.ToLowerInvariant()) { return }
+    if (-not (Test-Path $KeyPath) -or -not (Test-TcpPort $meta.Ip 22 1000)) { return }
+    $script:AutoQuotaFetched[$Slot] = $true
+    Start-QuotaBg $Slot "auto" 0
+}
+
 # 定时轮询后台任务（零阻塞）
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(400)
 $timer.Add_Tick({
+    if ($script:QuotaProc -and -not $script:QuotaProc.HasExited -and $script:QuotaStartedAt) {
+        if (([DateTime]::UtcNow - $script:QuotaStartedAt).TotalSeconds -ge $script:QuotaTimeoutSec) {
+            try { $script:QuotaProc.Kill() } catch {}
+            Remove-Item $script:QuotaOut, $script:QuotaErr -Force -ErrorAction SilentlyContinue
+            $qSlot = $script:QuotaSlot
+            $script:QuotaProc = $null
+            $script:QuotaStartedAt = $null
+            Set-Toast "Slot $qSlot 额度读取超时（点击查看详情）" $bAmber
+            $script:LastDetail = "fetch-quota.ps1 exceeded timeout ($($script:QuotaTimeoutSec)s) on Slot $qSlot."
+        }
+    }
+
     if ($script:QuotaProc -and $script:QuotaProc.HasExited) {
         $qrc  = $script:QuotaProc.ExitCode
-        $qout = if (Test-Path $script:QuotaOut) { Get-Content $script:QuotaOut -Raw -Encoding UTF8 } else { "" }
-        $qerr = if (Test-Path $script:QuotaErr) { Get-Content $script:QuotaErr -Raw -Encoding UTF8 } else { "" }
+        $qSlot = $script:QuotaSlot
+        $rawOut = if (Test-Path $script:QuotaOut) { Get-Content $script:QuotaOut -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { "" }
+        $rawErr = if (Test-Path $script:QuotaErr) { Get-Content $script:QuotaErr -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { "" }
+        $qout = if ($null -ne $rawOut) { ([string]$rawOut).Trim() } else { "" }
+        $qerr = if ($null -ne $rawErr) { ([string]$rawErr).Trim() } else { "" }
         Remove-Item $script:QuotaOut, $script:QuotaErr -Force -ErrorAction SilentlyContinue
         $script:QuotaProc = $null
+        $script:QuotaStartedAt = $null
         Update-QuotaView (Get-Slot)
-        if ($qrc -eq 0 -and $qout.Trim()) {
-            Set-Toast $qout.Trim() $bGreen
-            $script:LastDetail = $qout.Trim()
-        } elseif ($qerr.Trim()) {
-            if ($qerr -match "Permission denied") {
-                Set-Toast "额度跳过：点「配免密」即可启用（只需一次）" $bAmber
-            } else {
-                Set-Toast "额度自动采集跳过（点击查看详情）" $bAmber
-            }
-            $script:LastDetail = $qerr.Trim()
+        if ($qrc -eq 0) {
+            $okMsg = if ($qout) { $qout } else { "Slot $qSlot 额度已更新" }
+            Set-Toast $okMsg $bGreen
+            $script:LastDetail = $okMsg
+        } elseif ($qerr -match "Permission denied") {
+            Set-Toast "额度跳过：点「配免密」即可启用（只需一次）" $bAmber
+            $script:LastDetail = $qerr
+        } else {
+            Set-Toast "Slot $qSlot 额度读取跳过（点击查看详情）" $bAmber
+            $script:LastDetail = if ($qerr) { $qerr } else { "fetch-quota exited with code $qrc" }
         }
     }
 
@@ -1377,7 +1544,10 @@ foreach ($pi in 1..$SlotCount) {
     $pb.Add_Click({ $uiCmbSlot.SelectedIndex = $idxVal }.GetNewClosure())
 }
 $uiCmbSlot.Add_SelectionChanged({
-    if (-not $script:SuppressSlotChange) { Update-UI }
+    if (-not $script:SuppressSlotChange) {
+        Update-UI
+        Try-AutoFetchQuota (Get-Slot)
+    }
 })
 
 $uiBtnRefresh.Add_Click({ Update-UI; Set-Toast "状态已刷新" $bMuted })
@@ -1412,21 +1582,82 @@ $uiBtnSwitchNode.Add_Click({
 })
 
 $uiBtnPingNode.Add_Click({
-    $node = Get-SelectedNodeName
-    if (-not $node) { return }
-    Set-Toast "正在测速 $node …" $bAmber
+    $slot = Get-Slot
+    $grpName = $SlotMeta[$slot].Group
+    $info = Get-GroupInfo $grpName
+    if (-not $info -or -not $info.all -or $info.all.Count -eq 0) {
+        Set-Toast "未连上 Mihomo 或无可选节点" $bRed
+        return
+    }
+    $curSelected = Get-SelectedNodeName
+    $allNodes = @($info.all | ForEach-Object { [string]$_ })
+    Set-Toast "正在并发测速 $($allNodes.Count) 个节点…" $bCyan
+    $uiBtnPingNode.IsEnabled = $false
     Do-UiFlush
-    $ep = "/proxies/" + [System.Uri]::EscapeDataString($node) + "/delay?timeout=5000&url=" + [System.Uri]::EscapeDataString($DelayUrl)
-    $r = Invoke-MihomoPipe "GET" $ep
-    if ($r.Ok -and $r.Body) {
-        try {
-            $d = ($r.Body | ConvertFrom-Json).delay
-            $col = if ($d -lt 150) { $bGreen } elseif ($d -lt 350) { $bAmber } else { $bRed }
-            Set-Toast "$node · ${d} ms" $col
-        } catch { Set-Toast "测速解析失败" $bRed }
-    } else {
-        Set-Toast "$node · 超时/不可用" $bRed
-        $script:LastDetail = "$($r.Status)`r`n$($r.Body)"
+    try {
+        $epGrp = "/group/" + [System.Uri]::EscapeDataString($grpName) + "/delay?timeout=3500&url=" + [System.Uri]::EscapeDataString($DelayUrl)
+        $r = Invoke-MihomoPipe "GET" $epGrp
+        $parsedMap = @{}
+        if ($r.Ok -and $r.Body) {
+            try {
+                $obj = $r.Body | ConvertFrom-Json
+                if ($obj) {
+                    foreach ($prop in $obj.PSObject.Properties) {
+                        $parsedMap[[string]$prop.Name] = [int]$prop.Value
+                    }
+                }
+            } catch {}
+        }
+        if ($parsedMap.Count -gt 0) {
+            foreach ($n in $allNodes) {
+                $script:NodeDelays[$n] = if ($parsedMap.ContainsKey($n) -and $parsedMap[$n] -gt 0) { [int]$parsedMap[$n] } else { 0 }
+            }
+        } else {
+            foreach ($n in $allNodes) {
+                $ep = "/proxies/" + [System.Uri]::EscapeDataString($n) + "/delay?timeout=2500&url=" + [System.Uri]::EscapeDataString($DelayUrl)
+                $rn = Invoke-MihomoPipe "GET" $ep
+                $dv = 0
+                if ($rn.Ok -and $rn.Body) {
+                    try { $dv = [int](($rn.Body | ConvertFrom-Json).delay) } catch { $dv = 0 }
+                }
+                $script:NodeDelays[$n] = $dv
+            }
+        }
+
+        Refresh-Nodes
+        if ($curSelected) {
+            for ($ci = 0; $ci -lt $uiCmbNode.Items.Count; $ci++) {
+                if ([string]$uiCmbNode.Items[$ci].Tag -eq $curSelected) {
+                    $uiCmbNode.SelectedIndex = $ci
+                    break
+                }
+            }
+        }
+
+        $okCount = 0
+        $bestNode = ""
+        $bestDelay = [int]::MaxValue
+        $detailLines = @()
+        foreach ($n in $allNodes) {
+            $d = [int]$script:NodeDelays[$n]
+            if ($d -gt 0) {
+                $okCount++
+                $detailLines += "$n : ${d} ms"
+                if ($d -lt $bestDelay) { $bestDelay = $d; $bestNode = $n }
+            } else {
+                $detailLines += "$n : timeout"
+            }
+        }
+        $script:LastDetail = $detailLines -join "`r`n"
+        if ($okCount -gt 0) {
+            $col = if ($bestDelay -lt 150) { $bGreen } elseif ($bestDelay -lt 350) { $bAmber } else { $bRed }
+            Set-Toast "测速完成（$okCount/$($allNodes.Count) 可用）· 最快 $bestNode · ${bestDelay} ms" $col
+        } else {
+            Set-Toast "测速完成：所有节点均超时/不可用" $bRed
+        }
+        $uiCmbNode.IsDropDownOpen = $true
+    } finally {
+        $uiBtnPingNode.IsEnabled = $true
     }
 })
 
@@ -1544,5 +1775,36 @@ $uiBtnT3.Add_Click({
     }
 })
 
-$window.Add_Loaded({ $window.UpdateLayout(); Update-UI })
+$uiBtnRelaySetup.Add_Click({
+    $slot = Get-Slot
+    $meta = $SlotMeta[$slot]
+    if (-not (Test-Path $meta.Vmx)) {
+        Set-Toast "请先创建并启动 Slot $slot" $bAmber
+        return
+    }
+    if (-not (Test-TcpPort $meta.Ip 22)) {
+        Set-Toast "Slot $slot 未开机或 SSH(22) 不可达" $bAmber
+        return
+    }
+    if (-not (Test-VmSshKey $meta.Ip)) {
+        if (-not (Install-VmSshKey $slot)) { return }
+    }
+    Run-Bg "一键打通 Slot $slot" $ConnectRelayScript @("-Slot", "$slot")
+})
+
+$uiBtnConnectAgent.Add_Click({
+    $slot = Get-Slot
+    $selItem = $uiCmbAgent.SelectedItem
+    $agentId = if ($selItem -and $selItem.Tag) { [string]$selItem.Tag } else { "magpie-codex" }
+    $agentLabel = if ($selItem -and $selItem.Content) { [string]$selItem.Content } else { $agentId }
+    $a = @("-Slot", "$slot", "-AgentProfile", $agentId)
+    if ($agentId -eq "custom-cli") { $a += "-OpenRunnerConfig" }
+    Run-Bg "接入 $agentLabel" $ConnectGatewayScript $a
+})
+
+$window.Add_Loaded({
+    $window.UpdateLayout()
+    Update-UI
+    Try-AutoFetchQuota (Get-Slot)
+})
 [void]$window.ShowDialog()

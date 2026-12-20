@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1
+
+- Upgraded `host/agy-gui.ps1` into a multi-agent workspace console: mainstream Agent selector (`Codex / GPT`, `Claude Code`, `Gemini / AGY`, `Custom Gateway / CLI`), one-click `Connect Agent` (`host/connect-agent-gateway.ps1`), one-click `Setup Relay` (`host/connect-vm-relay.ps1`, supporting both local VMs via `-Slot` and non-VM physical/cloud machines via `-TargetHost`), auto-quota fetch on startup/slot switch with a 45s timeout watchdog, null-safe toast completion fix, and shutdown-only quota badge.
+- Added automatic Mihomo/Clash named-pipe and Selector proxy-group discovery plus parallel all-node latency testing directly inside the node dropdown.
+- Added configurable VM hardware specs (`vm_memory_mb`, `vm_cpu_count`, and per-slot `slots_override.<slot>.{memory_mb,cpu_count}`) in `host/clone-vm.ps1`, `config.example.json`, and `schemas/config.schema.json`.
+- Added studio transparent-corner multi-size icon asset (`assets/agyguard-icon.png`) and 6-frame ICO generator (`host/build-icon.ps1`), with `csc.exe` `/win32icon` embedding, versioned `AgyGuard-v2.ico` cache busting, and `SHChangeNotify` refresh in `install.ps1`.
+- De-branded relay task/result files to model-agnostic `.relay/TASK.md` / `.relay/RESULT.md` (with legacy `CODEX_*` fallback), moved task cleanup into the worker, and added `logs/metrics.jsonl` token/duration tracking, 2 MB log rotation, and 30-minute idle auto-exit.
+- Added comprehensive architecture & feature documentation in `docs/architecture-v2.2.md`.
+
 ## v0.2.0
 
 - Added multi-repo dynamic-slot Git relay engine (`host/setup-host-relay.ps1`, `bin/{host-codex-worker,start-pool-hidden,stop-pool}.ps1`) with shared `git worktree` object store, orphan-commit status bus (`relay-status/slot-*`), pluggable `runner.config.ps1`, `Mode: resume` session continuation, and `flock` WSL2 build locking.

@@ -1,13 +1,37 @@
 ﻿param(
-    [Parameter(Mandatory)][ValidateRange(1,5)] [int]$Slot,
-    [int]$MemoryMB = 4096,
-    [int]$CpuCount = 4
+    [Parameter(Mandatory)][ValidateRange(1,256)] [int]$Slot,
+    [ValidateRange(0,262144)][int]$MemoryMB = 0,
+    [ValidateRange(0,128)][int]$CpuCount = 0
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$ConfigPath = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } elseif (Test-Path (Join-Path (Split-Path $Root) 'config.json')) { Join-Path (Split-Path $Root) 'config.json' } else { Join-Path $Root 'config.json' }
+$configCandidates = @(
+    $env:AGYGUARD_CONFIG,
+    'C:\ProgramData\AgyGuard\config.json',
+    (Join-Path $Root 'config.json')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+$ConfigPath = $configCandidates | Select-Object -First 1
+if (-not $ConfigPath) { throw 'Missing config.json.' }
 $cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+$slotOv = if ($cfg.slots_override -and $cfg.slots_override.PSObject.Properties["$Slot"]) { $cfg.slots_override."$Slot" } else { $null }
+if ($MemoryMB -le 0) {
+    if ($slotOv -and $slotOv.memory_mb) { $MemoryMB = [int]$slotOv.memory_mb }
+    elseif ($cfg.vm_memory_mb) { $MemoryMB = [int]$cfg.vm_memory_mb }
+    else { $MemoryMB = 4096 }
+}
+if ($CpuCount -le 0) {
+    if ($slotOv -and $slotOv.cpu_count) { $CpuCount = [int]$slotOv.cpu_count }
+    elseif ($cfg.vm_cpu_count) { $CpuCount = [int]$cfg.vm_cpu_count }
+    else { $CpuCount = 4 }
+}
+if ($MemoryMB -lt 1024 -or $MemoryMB -gt 262144) {
+    throw "MemoryMB must be between 1024 and 262144 (got $MemoryMB)."
+}
+if ($CpuCount -lt 1 -or $CpuCount -gt 128) {
+    throw "CpuCount must be between 1 and 128 (got $CpuCount)."
+}
 
 $VmRoot      = [string]$cfg.vm_root
 $Vmrun       = [string]$cfg.vmrun_path
