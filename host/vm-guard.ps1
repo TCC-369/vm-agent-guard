@@ -2,14 +2,21 @@
     [Parameter(Mandatory)][ValidateSet('status','start','stop','tunnel')][string]$Action,
     [ValidateRange(1,5)][int]$Slot,
     [switch]$NoGui,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Hard
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-$ConfigPath = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } elseif (Test-Path (Join-Path (Split-Path $Root) 'config.json')) { Join-Path (Split-Path $Root) 'config.json' } else { Join-Path $Root 'config.json' }
-if (-not (Test-Path $ConfigPath)) { throw "Missing config.json. Copy config.example.json first." }
-$cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$configCandidates = @(
+    $env:AGYGUARD_CONFIG,
+    (Join-Path $PSScriptRoot 'config.json'),
+    'C:\ProgramData\AgyGuard\config.json',
+    (Join-Path $Root 'config.json')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+$ConfigPath = $configCandidates | Select-Object -First 1
+if (-not $ConfigPath) { throw "Missing config.json. Copy config.example.json first." }
+$cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $statePath = Join-Path (Split-Path $ConfigPath) 'state.json'
 $vmrun = [string]$cfg.vmrun_path
 $slots = [int]$cfg.slots
@@ -29,9 +36,34 @@ function Save-State([string]$lastSlot,[string]$lastStopUtc,[string]$lastExitIp) 
     $obj = [pscustomobject]@{ LastSlot=$lastSlot; LastStopUtc=$lastStopUtc; LastExitIp=$lastExitIp }
     [IO.File]::WriteAllText($statePath, ($obj | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 }
+function Get-SlotOverride([int]$value) {
+    if ($cfg.slots_override) {
+        $prop = $cfg.slots_override.PSObject.Properties["$value"]
+        if ($prop) { return $prop.Value }
+    }
+    return $null
+}
 function Get-Meta([int]$value) {
-    $dir = Join-Path $vmRoot "slot-$value"
-    [pscustomobject]@{ Slot=$value; Dir=$dir; Vmx=(Join-Path $dir "slot-$value.vmx"); Ip="$prefix.$(10 + $value)"; Tunnel=($baseTunnel + $value) }
+    $ov = Get-SlotOverride $value
+    $isRemote = $false
+    if ($ov -and (([string]$ov.mode) -eq 'remote' -or -not [string]::IsNullOrWhiteSpace([string]$ov.target_host))) {
+        $isRemote = $true
+    } elseif ([string]::IsNullOrWhiteSpace($vmrun) -or [string]::IsNullOrWhiteSpace($vmRoot)) {
+        $isRemote = $true
+    }
+    $ip = if ($ov -and $ov.target_host) { [string]$ov.target_host } elseif ($ov -and $ov.ip) { [string]$ov.ip } else { "$prefix.$(10 + $value)" }
+    $vmx = ''
+    if (-not $isRemote) {
+        if ($ov -and $ov.vmx) {
+            $vmx = [string]$ov.vmx
+        } else {
+            $agyVmx = Join-Path (Join-Path $vmRoot "agy-vm-$value") "agy-vm-$value.vmx"
+            $slotVmx = Join-Path (Join-Path $vmRoot "slot-$value") "slot-$value.vmx"
+            $vmx = if (Test-Path $agyVmx) { $agyVmx } else { $slotVmx }
+        }
+    }
+    $dir = if ($vmx) { Split-Path -Parent $vmx } else { '' }
+    [pscustomobject]@{ Slot=$value; Dir=$dir; Vmx=$vmx; Ip=$ip; Tunnel=($baseTunnel + $value); IsRemote=$isRemote }
 }
 function Get-Running {
     if (-not (Test-Path $vmrun)) { return @() }
@@ -60,6 +92,7 @@ switch ($Action) {
     'start' {
         Ensure-Slot $Slot
         $meta = Get-Meta $Slot
+        if ($meta.IsRemote) { throw "Slot $Slot is a remote host ($($meta.Ip)); VM power control is disabled." }
         if (-not (Test-Path $meta.Vmx)) { throw "VMX not found: $($meta.Vmx)" }
         $running = @(Get-Running)
         $metaPath = [IO.Path]::GetFullPath($meta.Vmx)
@@ -78,8 +111,23 @@ switch ($Action) {
     'stop' {
         Ensure-Slot $Slot
         $meta = Get-Meta $Slot
-        & $vmrun -T ws stop $meta.Vmx soft
-        if ($LASTEXITCODE -ne 0 -and -not $Force) { throw "vmrun stop failed with exit code $LASTEXITCODE" }
+        if ($meta.IsRemote) { throw "Slot $Slot is a remote host ($($meta.Ip)); VM power control is disabled." }
+        if ($Hard) {
+            Write-Warning "Forcing hard power-off for VM slot $Slot ($($meta.Vmx))."
+            & $vmrun -T ws stop $meta.Vmx hard
+            if ($LASTEXITCODE -ne 0) { throw "vmrun hard stop failed with exit code $LASTEXITCODE" }
+        } else {
+            & $vmrun -T ws stop $meta.Vmx soft
+            if ($LASTEXITCODE -ne 0) {
+                if ($Force) {
+                    Write-Warning "Soft shutdown failed (exit $LASTEXITCODE); falling back to hard power-off for VM slot $Slot."
+                    & $vmrun -T ws stop $meta.Vmx hard
+                    if ($LASTEXITCODE -ne 0) { throw "vmrun hard stop failed with exit code $LASTEXITCODE" }
+                } else {
+                    throw "vmrun soft stop failed with exit code $LASTEXITCODE (retry with -Hard or -Force to force power-off)"
+                }
+            }
+        }
         Save-State "slot-$Slot" ((Get-Date).ToUniversalTime().ToString('o')) (Read-ExitIp $Slot)
     }
     'tunnel' {

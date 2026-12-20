@@ -57,13 +57,35 @@ $BaseTunnelPort = if ($cfg.base_tunnel_port -and [int]$cfg.base_tunnel_port -gt 
 $SlotMeta = @{}
 foreach ($i in 1..$SlotCount) {
     $grpPattern = if ($cfg.proxy_group_pattern) { [string]$cfg.proxy_group_pattern } else { "VM{slot}-Exit" }
+    $ov = $null
+    if ($cfg.slots_override) {
+        $pOv = $cfg.slots_override.PSObject.Properties["$i"]
+        if ($pOv) { $ov = $pOv.Value }
+    }
+    $isRemoteSlot = $false
+    if ($ov -and (([string]$ov.mode) -eq "remote" -or -not [string]::IsNullOrWhiteSpace([string]$ov.target_host))) {
+        $isRemoteSlot = $true
+    } elseif ([string]::IsNullOrWhiteSpace([string]$cfg.vmrun_path) -or [string]::IsNullOrWhiteSpace([string]$cfg.vm_root)) {
+        $isRemoteSlot = $true
+    }
+    $slotIp = if ($ov -and $ov.target_host) { [string]$ov.target_host } elseif ($ov -and $ov.ip) { [string]$ov.ip } else { "$SubnetPrefix.$((10 + $i))" }
+    $slotLabel = if ($ov -and $ov.label) { [string]$ov.label } elseif ($isRemoteSlot) { "Slot $i · $slotIp" } else { "Slot $i · .$((10 + $i))" }
+    $slotVmx = ""
+    if (-not $isRemoteSlot) {
+        if ($ov -and $ov.vmx) {
+            $slotVmx = [string]$ov.vmx
+        } elseif ($cfg.vm_root) {
+            $slotVmx = Join-Path ([string]$cfg.vm_root) "agy-vm-$i\agy-vm-$i.vmx"
+        }
+    }
     $SlotMeta[$i] = @{
-        Name   = "Slot $i · .$((10 + $i))"
-        Group  = $grpPattern.Replace("{slot}", "$i")
-        Vmx    = if ($cfg.vm_root) { Join-Path ([string]$cfg.vm_root) "agy-vm-$i\agy-vm-$i.vmx" } else { "" }
-        Ip     = "$SubnetPrefix.$((10 + $i))"
-        Tunnel = $BaseTunnelPort + $i
-        Proxy  = $BaseProxyPort + $i
+        Name     = $slotLabel
+        Group    = $grpPattern.Replace("{slot}", "$i")
+        Vmx      = $slotVmx
+        Ip       = $slotIp
+        Tunnel   = $BaseTunnelPort + $i
+        Proxy    = $BaseProxyPort + $i
+        IsRemote = $isRemoteSlot
     }
 }
 $script:ActiveProc = $null
@@ -1194,7 +1216,9 @@ function Get-Slot {
 
 function Set-Busy([bool]$Busy) {
     $uiBtnStart.IsEnabled = -not $Busy
-    $uiBtnStop.IsEnabled  = -not $Busy
+    $selSlot = Get-Slot
+    $isRem = $SlotMeta[$selSlot] -and $SlotMeta[$selSlot].IsRemote
+    $uiBtnStop.IsEnabled  = (-not $Busy) -and (-not $isRem)
     $uiCmbSlot.IsEnabled  = -not $Busy
 }
 
@@ -1255,7 +1279,7 @@ function Update-QuotaView([int]$Slot) {
     }
     if ($q.UpdatedUtc) {
         try {
-            $localT = [DateTimeOffset]::Parse([string]$q.UpdatedUtc).ToLocalTime().ToString("HH:mm 更新")
+            $localT = [DateTimeOffset]::Parse([string]$q.UpdatedUtc).ToLocalTime().ToString("HH:mm:ss 实时")
             $uiTxtQuotaTime.Text = $localT
         } catch { $uiTxtQuotaTime.Text = "" }
     } else { $uiTxtQuotaTime.Text = "" }
@@ -1373,37 +1397,52 @@ function Update-UI {
     Refresh-SlotNodeMap
     $uiCmbSlot.Items.Clear()
     for ($i = 1; $i -le $SlotCount; $i++) {
+        $isRemoteI = [bool]$SlotMeta[$i].IsRemote
         $vmx = $SlotMeta[$i].Vmx
-        $existsI = Test-Path $vmx
+        $existsI = (-not $isRemoteI) -and $vmx -and (Test-Path $vmx)
         $isRunI = $existsI -and $runningSet.ContainsKey($vmx.ToLowerInvariant())
         $nodeTxt = $script:SlotNodes[$i]
 
-        $stateTag = if ($isRunI) { "● 运行中" } elseif ($existsI) { "● 已关机" } else { "○ 未创建" }
+        $stateTag = if ($isRemoteI) { "● 远程主机" } elseif ($isRunI) { "● 运行中" } elseif ($existsI) { "● 已关机" } else { "○ 未创建" }
         $label = if ($nodeTxt) { "$stateTag  |  $($SlotMeta[$i].Name)  ·  $nodeTxt" } else { "$stateTag  |  $($SlotMeta[$i].Name)" }
         [void]$uiCmbSlot.Items.Add($label)
 
         $pill = Get-Variable -Name "uiBtnSlotPill$i" -ValueOnly -Scope Script
-        $pill.Content = if ($isRunI) { "● $i 运行" } elseif ($existsI) { "$i 关机" } else { "$i 未建" }
-        $pill.Foreground = if ($isRunI) { $bGreen } elseif ($existsI) { $bMuted } else { $bDim }
-        $pill.FontWeight = if ($i -eq ($sel + 1) -or $isRunI) { "SemiBold" } else { "Normal" }
-        $pill.Opacity = if ($i -eq ($sel + 1)) { 1.0 } elseif ($isRunI) { 0.92 } else { 0.60 }
+        $pill.Content = if ($isRemoteI) { "● $i 远程" } elseif ($isRunI) { "● $i 运行" } elseif ($existsI) { "$i 关机" } else { "$i 未建" }
+        $pill.Foreground = if ($isRemoteI) { $bCyan } elseif ($isRunI) { $bGreen } elseif ($existsI) { $bMuted } else { $bDim }
+        $pill.FontWeight = if ($i -eq ($sel + 1) -or $isRunI -or $isRemoteI) { "SemiBold" } else { "Normal" }
+        $pill.Opacity = if ($i -eq ($sel + 1)) { 1.0 } elseif ($isRunI -or $isRemoteI) { 0.92 } else { 0.60 }
         $tipNode = if ($nodeTxt) { " · $nodeTxt" } else { "" }
-        $tipState = if ($isRunI) { "运行中" } elseif ($existsI) { "已关机" } else { "未创建" }
-        $pill.ToolTip = "Slot $i (.$((10+$i))) · $tipState$tipNode"
+        $tipState = if ($isRemoteI) { "远程主机（不支持电源控制）" } elseif ($isRunI) { "运行中" } elseif ($existsI) { "已关机" } else { "未创建" }
+        $pill.ToolTip = "Slot $i ($($SlotMeta[$i].Ip)) · $tipState$tipNode"
     }
     $uiCmbSlot.SelectedIndex = $sel
     $script:SuppressSlotChange = $false
 
     $slot = Get-Slot
-    $exists = Test-Path $SlotMeta[$slot].Vmx
+    $isSelRemote = [bool]$SlotMeta[$slot].IsRemote
+    $exists = (-not $isSelRemote) -and $SlotMeta[$slot].Vmx -and (Test-Path $SlotMeta[$slot].Vmx)
     $isSelRun = $exists -and $runningSet.ContainsKey($SlotMeta[$slot].Vmx.ToLowerInvariant())
-    if ($exists) {
+    if ($isSelRemote) {
+        $uiBtnStart.Content = "连通检测"
+        $uiBtnStart.ToolTip = "检测远程主机 $($SlotMeta[$slot].Ip) 的 SSH 连通性（不对实体机执行开关机）"
+        $uiBtnStart.IsEnabled = ($null -eq $script:ActiveProc)
+        $uiBtnStop.Content = "仅限 VM"
+        $uiBtnStop.ToolTip = "远程物理机/云主机不支持电源开关机"
+        $uiBtnStop.IsEnabled = $false
+    } elseif ($exists) {
         $uiBtnStart.Content = if ($isSelRun) { "已运行" } else { "启动" }
+        $uiBtnStart.ToolTip = $null
         $uiBtnStart.IsEnabled = ($null -eq $script:ActiveProc -and -not $isSelRun)
+        $uiBtnStop.Content = "关机"
+        $uiBtnStop.ToolTip = "先尝试软关机，若失败可确认强制断电"
         $uiBtnStop.IsEnabled = ($null -eq $script:ActiveProc -and $isSelRun)
     } else {
         $uiBtnStart.Content = "克隆创建"
+        $uiBtnStart.ToolTip = $null
         $uiBtnStart.IsEnabled = ($null -eq $script:ActiveProc)
+        $uiBtnStop.Content = "关机"
+        $uiBtnStop.ToolTip = $null
         $uiBtnStop.IsEnabled = $false
     }
 
@@ -1486,7 +1525,7 @@ function Try-AutoFetchQuota([int]$Slot) {
     if ($QuotaProvider -eq "none") { return }
     if ($script:AutoQuotaFetched.ContainsKey($Slot)) { return }
     $meta = $SlotMeta[$Slot]
-    if (-not $meta -or -not (Test-Path $meta.Vmx)) { return }
+    if (-not $meta -or [string]::IsNullOrWhiteSpace([string]$meta.Vmx) -or -not (Test-Path -LiteralPath $meta.Vmx)) { return }
     $running = @((& $Vmrun list 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" })
     if ($running -notcontains $meta.Vmx.ToLowerInvariant()) { return }
     if (-not (Test-Path $KeyPath) -or -not (Test-TcpPort $meta.Ip 22 1000)) { return }
@@ -1693,7 +1732,19 @@ $uiBtnPingNode.Add_Click({
 
 $uiBtnStart.Add_Click({
     $slot = Get-Slot
-    if (-not (Test-Path $SlotMeta[$slot].Vmx)) {
+    $meta = $SlotMeta[$slot]
+    if ($meta.IsRemote) {
+        $sshPort = if ($cfg.ssh_port) { [int]$cfg.ssh_port } else { 22 }
+        if (Test-TcpPort $meta.Ip $sshPort 1500) {
+            Set-Toast "远程主机 $($meta.Ip):$sshPort 连通正常" $bGreen
+            Try-AutoFetchQuota $slot
+        } else {
+            $script:LastDetail = "远程主机 $($meta.Ip):$sshPort 无法连接（请确认对方主机在线且已开启 SSH）"
+            Set-Toast "远程主机 $($meta.Ip) 不可达（点击查看详情）" $bRed
+        }
+        return
+    }
+    if (-not (Test-Path $meta.Vmx)) {
         Run-Bg "克隆 Slot $slot" $CloneScript @("-Slot", "$slot")
     } else {
         $a = @("-Action", "start", "-Slot", "$slot")
@@ -1704,13 +1755,29 @@ $uiBtnStart.Add_Click({
     }
 })
 
-# 关机：零弹窗！先尝试静默记录额度（失败也不阻断），完成后立刻优雅关机
+# 关机（仅限本地 VM）：先弹 Warning 确认；软关机失败时再弹 Warning 询问是否强制断电
 $uiBtnStop.Add_Click({
     $slot = Get-Slot
+    $meta = $SlotMeta[$slot]
+    if ($meta.IsRemote) {
+        Set-Toast "远程主机不支持电源开关机（仅限本地 VM）" $bAmber
+        return
+    }
+    $okWarn = Show-DarkDialog "关机警告 · Slot $slot" "确认要关闭本地虚拟机 Slot $slot 吗？`r`n若 VM 内仍有 Agent 或 SSH 任务在运行，软关机可能较慢或超时。`r`n`r`n点击「确定」将先记录额度并尝试软关机（若失败可选择强制断电）。" $true
+    if (-not $okWarn) { return }
+    $stopCb = {
+        param($stopRc)
+        if ($stopRc -ne 0) {
+            $forceHard = Show-DarkDialog "软关机失败 · 是否强制断电？" "Slot $slot 软关机失败（可能仍有 Agent/SSH 会话占用，或 VMware Tools 未响应）。`r`n`r`n是否立即强制断电关机（hard stop）？强制断电可能导致未保存的编辑丢失。" $true
+            if ($forceHard) {
+                Run-Bg "强制关机 Slot $slot" $GuardScript @("-Action", "stop", "-Slot", "$slot", "-Hard")
+            }
+        }
+    }.GetNewClosure()
     $cb = {
         param($rc)
         Update-QuotaView $slot
-        Run-Bg "关机 Slot $slot" $GuardScript @("-Action", "stop", "-Slot", "$slot")
+        Run-Bg "关机 Slot $slot" $GuardScript @("-Action", "stop", "-Slot", "$slot") $stopCb
     }.GetNewClosure()
     Run-Bg "关机前记录 Slot $slot 额度" $FetchScript @("-Slot", "$slot", "-Event", "shutdown", "-WaitSeconds", "0") $cb
 })
@@ -1874,7 +1941,7 @@ $uiBtnDoctor.Add_Click({
         $lines += "[WARN] 裸仓目录未配置或不存在：$bareRoot"
     }
     $pipeNow = Resolve-MihomoPipe
-    $pipeOk = if ($pipeNow) { Test-Path "\\.\pipe\$pipeNow" } else { $false }
+    $pipeOk = if ($pipeNow) { Test-MihomoPipeAvailable $pipeNow } else { $false }
     $lines += if ($pipeOk) { "[OK] 代理管道：$pipeNow" } else { "[INFO] 代理模式：$ProxyMode（未检测到 Mihomo 管道）" }
     $gwPort = if ($cfg.codex_gateway -and $cfg.codex_gateway.port) { [int]$cfg.codex_gateway.port } else { 3425 }
     $gwOk = Test-TcpPort "127.0.0.1" $gwPort 800
@@ -1900,10 +1967,27 @@ $uiBtnConnectAgent.Add_Click({
     Run-Bg "接入 $agentLabel" $ConnectGatewayScript $a
 })
 
+$script:LiveQuotaTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:LiveQuotaTimer.Interval = [TimeSpan]::FromSeconds(60)
+$script:LiveQuotaTimer.Add_Tick({
+    if ($script:HeadlessTest -or $null -ne $script:QuotaProc -or $null -ne $script:ActiveProc) { return }
+    $slot = Get-Slot
+    $meta = $SlotMeta[$slot]
+    if (-not $meta) { return }
+    $sshPort = if ($cfg.ssh_port) { [int]$cfg.ssh_port } else { 22 }
+    if (Test-TcpPort $meta.Ip $sshPort 600) {
+        Start-QuotaBg $slot "auto" 0
+    }
+})
+
 $window.Add_Loaded({
     $window.UpdateLayout()
     Update-UI
     Try-AutoFetchQuota (Get-Slot)
+    if (-not $script:HeadlessTest) { $script:LiveQuotaTimer.Start() }
+})
+$window.Add_Closed({
+    try { $script:LiveQuotaTimer.Stop() } catch {}
 })
 if ($script:HeadlessTest) {
     $window.UpdateLayout()

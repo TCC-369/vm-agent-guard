@@ -9,6 +9,10 @@ $ConfigPath = if ($ConfigPath) {
     $ConfigPath
 } elseif ($env:AGYGUARD_CONFIG) {
     $env:AGYGUARD_CONFIG
+} elseif (Test-Path (Join-Path $PSScriptRoot 'config.json')) {
+    Join-Path $PSScriptRoot 'config.json'
+} elseif (Test-Path 'C:\ProgramData\AgyGuard\config.json') {
+    'C:\ProgramData\AgyGuard\config.json'
 } elseif (Test-Path (Join-Path $Root 'config.json')) {
     Join-Path $Root 'config.json'
 } else {

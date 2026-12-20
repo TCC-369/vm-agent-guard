@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.3
+
+- Fixed flat-install `config.json` path resolution in `host/fetch-quota.ps1`, `host/vm-guard.ps1`, `host/doctor.ps1`, and `host/sync-ssh-config.ps1` (check `$PSScriptRoot\config.json` and `C:\ProgramData\AgyGuard\config.json` first).
+- Fixed `host/fetch-quota.ps1` `quota.json` output structure to merge per-slot `Groups/Buckets` with `Fraction`, `Percent`, and `ResetUtc` matching `host/agy-gui.ps1`, plus added 60-second live quota auto-refresh (`HH:mm:ss 实时`).
+- Added dark-themed shutdown Warning confirmation and soft-stop failure -> optional force hard power-off (`vm-guard.ps1 -Hard` / `-Force`) for local VMs, plus `agy-vm-<slot>.vmx` path compatibility.
+- Added remote physical/cloud host slot support (`slots_override.<slot>.mode = "remote"` / `target_host`): disables VM power buttons (`仅限 VM`) and switches the primary button to SSH reachability check (`连通检测`).
+
 ## v0.2.2
 
 - Added remote emergency stop (`guest/relay-cancel`) via `refs/heads/relay-control/slot-<N>` — worker kills the running job, writes `CANCELLED` to `.relay/RESULT.md`, releases the slot lock, and returns to `IDLE`.

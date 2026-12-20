@@ -6,13 +6,25 @@
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
-$ConfigPath = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } elseif (Test-Path (Join-Path (Split-Path $Root) 'config.json')) { Join-Path (Split-Path $Root) 'config.json' } else { Join-Path $Root 'config.json' }
-$cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$dir = Split-Path $ConfigPath
+$configCandidates = @(
+    $env:AGYGUARD_CONFIG,
+    (Join-Path $PSScriptRoot 'config.json'),
+    'C:\ProgramData\AgyGuard\config.json',
+    (Join-Path $Root 'config.json')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+$ConfigPath = $configCandidates | Select-Object -First 1
+if (-not $ConfigPath) { throw "Missing config.json. Checked $PSScriptRoot and $Root." }
+$cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$dir = Split-Path -Parent $ConfigPath
 $quotaPath = Join-Path $dir 'quota.json'
 $csvPath = Join-Path $dir 'quota-history.csv'
 $keyPath = Join-Path $dir 'id_ed25519_agyguard'
-$ip = "$($cfg.subnet_prefix).$(10 + $Slot)"
+$ov = $null
+if ($cfg.slots_override) {
+    $prop = $cfg.slots_override.PSObject.Properties["$Slot"]
+    if ($prop) { $ov = $prop.Value }
+}
+$ip = if ($ov -and $ov.target_host) { [string]$ov.target_host } elseif ($ov -and $ov.ip) { [string]$ov.ip } else { "$($cfg.subnet_prefix).$(10 + $Slot)" }
 if ($WaitSeconds -gt 0) { Start-Sleep -Seconds $WaitSeconds }
 
 $remote = 'export PATH="$HOME/.local/bin:$PATH"; AGY_ACP_FORCE_FILE_STORAGE=1 agy usage --json'
@@ -36,17 +48,34 @@ foreach ($group in $groups) {
         if ($bucket.reset_time) { try { $reset = ([DateTimeOffset]::Parse([string]$bucket.reset_time).UtcDateTime).ToString('o') } catch {} }
         $id = if ($bucket.id) { [string]$bucket.id } elseif ($bucket.bucketId) { [string]$bucket.bucketId } else { 'unknown' }
         $window = if ([string]$bucket.window) { [string]$bucket.window } elseif ($id -match '(?i)week') { 'weekly' } else { '5h' }
-        $pools[$pool] += [pscustomobject]@{ Id=$id; Window=$window; Percent=[math]::Round($fraction*100,1); ResetUtc=$reset }
+        $pools[$pool] += [pscustomobject]@{ Id=$id; Window=$window; Fraction=$fraction; Percent=[math]::Round($fraction*100,1); ResetUtc=$reset }
     }
 }
-$summary = [ordered]@{}
+$nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+$groupList = @()
+$summaryText = [ordered]@{}
 foreach ($pool in $pools.Keys) {
-    $items = @($pools[$pool]); $reset = ($items | Where-Object { $_.ResetUtc } | Sort-Object { [DateTimeOffset]::Parse($_.ResetUtc).UtcDateTime } | Select-Object -First 1).ResetUtc
-    $summary[$pool] = [pscustomobject]@{ Summary=(($items | ForEach-Object { "$($_.Window) $($_.Percent)%" }) -join ', '); Buckets=$items; ResetUtc=$reset; UpdatedUtc=(Get-Date).ToUniversalTime().ToString('o'); Event=$Event; Slot=$Slot }
+    $items = @($pools[$pool])
+    $groupList += [pscustomobject]@{ Name=$pool; Buckets=$items }
+    $summaryText[$pool] = (($items | ForEach-Object { "$($_.Window) $($_.Percent)%" }) -join ', ')
 }
-[IO.File]::WriteAllText($quotaPath, ($summary | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+$quotaMap = [ordered]@{}
+if (Test-Path -LiteralPath $quotaPath) {
+    try {
+        $existing = Get-Content -LiteralPath $quotaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in $existing.PSObject.Properties) {
+            if ($p.Name -match '^\d+$') { $quotaMap[$p.Name] = $p.Value }
+        }
+    } catch {}
+}
+$quotaMap["$Slot"] = [pscustomobject]@{
+    Slot       = $Slot
+    Event      = $Event
+    UpdatedUtc = $nowUtc
+    Groups     = $groupList
+}
+[IO.File]::WriteAllText($quotaPath, ($quotaMap | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 if (-not (Test-Path $csvPath)) { [IO.File]::WriteAllText($csvPath, "timestamp_utc,event,slot,gemini,claude_gpt`n", [Text.UTF8Encoding]::new($false)) }
-$timestamp = (Get-Date).ToUniversalTime().ToString('o')
-$line = "$timestamp,$Event,$Slot,`"$($summary.Gemini.Summary)`",`"$($summary.'Claude/GPT'.Summary)`"`n"
+$line = "$nowUtc,$Event,$Slot,`"$($summaryText['Gemini'])`",`"$($summaryText['Claude/GPT'])`"`n"
 [IO.File]::AppendAllText($csvPath,$line,[Text.UTF8Encoding]::new($false))
 Write-Output "Slot $Slot quota updated from official agy usage --json."

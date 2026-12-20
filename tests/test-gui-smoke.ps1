@@ -31,6 +31,13 @@ try {
         subnet_prefix = '192.0.2'
         base_proxy_port = 17890
         base_tunnel_port = 13770
+        slots_override = [ordered]@{
+            '2' = [ordered]@{
+                mode = 'remote'
+                target_host = '192.0.2.50'
+                label = 'Remote Box'
+            }
+        }
     }
     Write-Utf8Bom $ConfigPath (($cfg | ConvertTo-Json -Depth 4) + "`n")
     Write-Utf8Bom (Join-Path $DataDir 'metrics.jsonl') (([ordered]@{ repo = 'sandbox'; slot = 1; mode = 'fresh'; duration_sec = 2.5; tokens_used = 1234; files_changed = 2; status = 'ok' } | ConvertTo-Json -Compress) + "`n" + ([ordered]@{ repo = 'sandbox'; slot = 2; mode = 'resume'; duration_sec = 3; tokens_used = 100; files_changed = 1; status = 'timeout' } | ConvertTo-Json -Compress) + "`n")
@@ -69,6 +76,9 @@ Update-QuotaView 1
 `$null = Show-DarkDialog 'smoke-dialog' 'headless body' `$true
 if (`$script:HeadlessDialogs.Count -lt 1) { throw 'headless dialog was not recorded' }
 if (`$uiCmbSlot.SelectedIndex -ne 1) { throw 'slot selection did not persist' }
+if (`$uiBtnStop.IsEnabled) { throw 'remote slot must keep BtnStop disabled' }
+if (`$uiBtnStart.Content -ne '连通检测') { throw ('remote slot BtnStart mismatch: ' + `$uiBtnStart.Content) }
+if (`$null -eq `$script:LiveQuotaTimer -or `$script:LiveQuotaTimer.Interval.TotalSeconds -ne 60) { throw 'LiveQuotaTimer not configured' }
 if (`$uiTxtGem5hPct.Text -ne '75%') { throw 'quota rendering failed' }
 Write-Output ('GUI_HEADLESS_DIALOGS=' + `$script:HeadlessDialogs.Count)
 Write-Output 'GUI_HEADLESS_OK'

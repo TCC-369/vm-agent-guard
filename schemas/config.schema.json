@@ -152,6 +152,9 @@
         "properties": {
           "proxy_port": { "$ref": "#/$defs/port" },
           "tunnel_port": { "$ref": "#/$defs/port" },
+          "mode": { "type": "string", "enum": ["vm", "remote"] },
+          "target_host": { "type": "string", "minLength": 1 },
+          "label": { "type": "string", "minLength": 1 },
           "vmx": { "type": "string" },
           "memory_mb": { "type": "integer", "minimum": 1024, "maximum": 262144 },
           "cpu_count": { "type": "integer", "minimum": 1, "maximum": 128 }

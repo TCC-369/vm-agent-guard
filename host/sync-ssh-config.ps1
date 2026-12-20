@@ -7,8 +7,14 @@
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not $ConfigPath) {
-    $candidate = Join-Path $Root 'config.json'
-    $ConfigPath = if (Test-Path $candidate) { $candidate } else { Join-Path $Root 'config.example.json' }
+    $candidates = @(
+        $env:AGYGUARD_CONFIG,
+        (Join-Path $PSScriptRoot 'config.json'),
+        'C:\ProgramData\AgyGuard\config.json',
+        (Join-Path $Root 'config.json'),
+        (Join-Path $Root 'config.example.json')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+    $ConfigPath = $candidates | Select-Object -First 1
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Missing config: $ConfigPath" }
 $cfg = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
