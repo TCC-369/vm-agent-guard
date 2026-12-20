@@ -27,6 +27,10 @@ $AskPassExe = Join-Path $DataDir 'askpass.exe'
 $CredPath = Join-Path $DataDir 'vm-cred.dpapi'
 $RelayKeyPath = Join-Path $DataDir 'id_ed25519_relay'
 $RelayHostIp = if ($RelayHostIp) { $RelayHostIp } elseif ($cfg.host_vmnet_ip) { [string]$cfg.host_vmnet_ip } else { '<HOST_VMNET_IP>' }
+$ProxyMode = if ($cfg.proxy_mode) { [string]$cfg.proxy_mode } else { 'socks5' }
+$ProxyPort = if ($cfg.base_proxy_port) { [int]$cfg.base_proxy_port + $Slot } else { 0 }
+$CodexPort = if ($cfg.codex_gateway -and $cfg.codex_gateway.enabled -and $cfg.codex_gateway.port) { [int]$cfg.codex_gateway.port } else { 0 }
+$FrontendMode = if ($cfg.frontend_mode) { [string]$cfg.frontend_mode } else { 't3code' }
 $GuestBootDir = '/tmp/agy-boot'
 
 function Quote-NativeArgument([string]$Value) {
@@ -148,7 +152,8 @@ function Upload-GuestFiles([string]$Ip, [string]$Password) {
         $relayResult = Invoke-Ssh $Ip "cat > '$GuestBootDir/id_ed25519_relay' && chmod 600 '$GuestBootDir/id_ed25519_relay'" $Password $relayKey
         if ($relayResult.ExitCode -ne 0) { throw "SSH upload failed for id_ed25519_relay`: $($relayResult.Error.Trim())" }
     }
-    $relayConfig = "RELAY_HOST_IP='$RelayHostIp'`nRELAY_HOST_USER='$RelayHostUser'`n"
+    $relayConfig = "RELAY_HOST_IP='$RelayHostIp'`nRELAY_HOST_USER='$RelayHostUser'`nHOST_VMNET_IP='$RelayHostIp'`nPROXY_MODE='$ProxyMode'`nPROXY_PORT='$ProxyPort'`nFRONTEND_MODE='$FrontendMode'`n"
+    if ($CodexPort -gt 0) { $relayConfig += "CODEX_PORT='$CodexPort'`n" }
     $relayConfigB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($relayConfig))
     $configResult = Invoke-Ssh $Ip "printf '%s' '$relayConfigB64' | base64 -d > '$GuestBootDir/relay.env' && chmod 600 '$GuestBootDir/relay.env'" $Password
     if ($configResult.ExitCode -ne 0) { throw "SSH upload failed for relay.env`: $($configResult.Error.Trim())" }
@@ -175,8 +180,10 @@ try {
     $zeroBlock = ($sudoTrue.ExitCode -eq 0 -and $sudoList.ExitCode -eq 0)
     if (-not $zeroBlock -and -not $Password) { $Password = Get-Password }
     $fullPrefix = if ($FullNoPasswd) { 'FULL_NOPASSWD=1 ' } else { '' }
-    $command = "${fullPrefix}sudo -S -p '' /bin/bash $GuestBootDir/bootstrap-slot.sh $Slot"
-    if ($zeroBlock) { $command = "${fullPrefix}sudo -n /bin/bash $GuestBootDir/bootstrap-slot.sh $Slot" }
+    $bootstrapArgs = "$Slot"
+    if ($FullNoPasswd) { $bootstrapArgs += ' --full-nopasswd' }
+    $command = "${fullPrefix}sudo -S -p '' /bin/bash $GuestBootDir/bootstrap-slot.sh $bootstrapArgs"
+    if ($zeroBlock) { $command = "${fullPrefix}sudo -n /bin/bash $GuestBootDir/bootstrap-slot.sh $bootstrapArgs" }
     $stdin = if ($zeroBlock) { '' } else { "$Password`n" }
     $runPassword = ''
     if (-not $keyReady) { $runPassword = $Password }

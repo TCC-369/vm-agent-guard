@@ -1,0 +1,6 @@
+{
+  "id": "t3code",
+  "label": "T3 Code",
+  "guest_port": 3773,
+  "launch": "${t3_exe}"
+}

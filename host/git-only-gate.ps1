@@ -1,61 +1,64 @@
-﻿# Restricted SSH forced-command gate for bare Git relay only.
-# Install via C:\ProgramData\ssh\administrators_authorized_keys:
-#   restrict,command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/ProgramData/AgyGuard/git-only-gate.ps1" ssh-ed25519 ...
-
-$ErrorActionPreference = "Stop"
+﻿# Restricted SSH forced-command gate for Git relay repositories.
+$ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $ConfigFile = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } elseif (Test-Path (Join-Path $PSScriptRoot 'config.json')) { Join-Path $PSScriptRoot 'config.json' } elseif (Test-Path (Join-Path $Root 'config.json')) { Join-Path $Root 'config.json' } else { throw 'Missing config.json.' }
-$cfg = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$cfg = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+$GitExe = if ($cfg.git_exe) { [string]$cfg.git_exe } else { 'git.exe' }
+$OrigCmd = [string]$env:SSH_ORIGINAL_COMMAND
 
-$GitExe   = [string]$cfg.git_exe
-$BareRepo = ([string]$cfg.bare_repo).Replace("\", "/")
-$OrigCmd  = [string]$env:SSH_ORIGINAL_COMMAND
-
-if (-not $OrigCmd) {
-    [Console]::Error.WriteLine("DENIED: interactive shell disabled on relay key.")
+function Get-ConfigValue {
+    param([string]$Name)
+    if ($cfg.$Name) { return [string]$cfg.$Name }
+    if ($cfg.relay -and $cfg.relay.$Name) { return [string]$cfg.relay.$Name }
+    return ''
+}
+function Normalize-PathText([string]$Value) {
+    return (($Value -replace '\\', '/') -replace '/+', '/').TrimEnd('/')
+}
+if ([string]::IsNullOrWhiteSpace($OrigCmd)) {
+    [Console]::Error.WriteLine('DENIED: interactive shell disabled on relay key.')
     exit 1
 }
-
-if ($OrigCmd -notmatch "^(git-upload-pack|git-receive-pack)\s+'?([^']+)'?$") {
-    [Console]::Error.WriteLine("DENIED: only git-upload-pack / git-receive-pack permitted.")
+$bareRoot = Get-ConfigValue 'bare_root'
+$legacyRepo = Get-ConfigValue 'bare_repo'
+$verb = $null
+$repoPath = $null
+if ($bareRoot) {
+    $rootText = Normalize-PathText $bareRoot
+    $rootPattern = [regex]::Escape($rootText)
+    $pattern = '^git-(upload-pack|receive-pack)\s+["'']?/?' + $rootPattern + '/([a-zA-Z0-9_-]+)\.git["'']?$'
+    $match = [regex]::Match($OrigCmd, $pattern)
+    if (-not $match.Success) {
+        [Console]::Error.WriteLine('DENIED: command or repository path is not allowed.')
+        exit 1
+    }
+    $verb = $match.Groups[1].Value
+    $repoPath = Join-Path $bareRoot ($match.Groups[2].Value + '.git')
+} else {
+    $allowRepo = Normalize-PathText $legacyRepo
+    $legacyPattern = [regex]::Escape($allowRepo)
+    $pattern = '^git-(upload-pack|receive-pack)\s+["'']?/?' + $legacyPattern + '["'']?$'
+    $match = [regex]::Match($OrigCmd, $pattern)
+    if (-not $match.Success) {
+        [Console]::Error.WriteLine('DENIED: command or repository path is not allowed.')
+        exit 1
+    }
+    $verb = $match.Groups[1].Value
+    $repoPath = $legacyRepo
+}
+if (-not (Test-Path -LiteralPath (Join-Path $repoPath 'HEAD') -PathType Leaf)) {
+    [Console]::Error.WriteLine('DENIED: repository does not exist.')
     exit 1
 }
-
-$verb = $Matches[1]
-$reqRepo = ($Matches[2] -replace "\\", "/").TrimEnd("/")
-$allowRepo = $BareRepo.TrimEnd("/")
-
-if ($reqRepo -ine $allowRepo) {
-    [Console]::Error.WriteLine("DENIED: repository path mismatch ($reqRepo).")
-    exit 1
-}
-
-$env:GIT_LFS_SKIP_SMUDGE = "1"
-$subCmd = if ($verb -eq "git-upload-pack") { "upload-pack" } else { "receive-pack" }
-
-$psi = New-Object System.Diagnostics.ProcessStartInfo
+$env:GIT_LFS_SKIP_SMUDGE = '1'
+$subCmd = if ($verb -eq 'upload-pack') { 'upload-pack' } else { 'receive-pack' }
+$psi = [Diagnostics.ProcessStartInfo]::new()
 $psi.FileName = $GitExe
-$psi.Arguments = "$subCmd `"$BareRepo`""
+$psi.Arguments = "$subCmd `"$repoPath`""
 $psi.UseShellExecute = $false
-$psi.RedirectStandardInput = $true
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-
-$proc = [System.Diagnostics.Process]::Start($psi)
-
-# Binary-safe pipe forwarding on main thread (safe for Windows PowerShell 5.1)
-$inStream  = [Console]::OpenStandardInput()
-$outStream = [Console]::OpenStandardOutput()
-$errStream = [Console]::OpenStandardError()
-
-$tOut = $proc.StandardOutput.BaseStream.CopyToAsync($outStream)
-$tErr = $proc.StandardError.BaseStream.CopyToAsync($errStream)
-try {
-    $inStream.CopyTo($proc.StandardInput.BaseStream)
-    $proc.StandardInput.BaseStream.Flush()
-} catch {}
-try { $proc.StandardInput.Close() } catch {}
-
+$psi.RedirectStandardInput = $false
+$psi.RedirectStandardOutput = $false
+$psi.RedirectStandardError = $false
+$proc = [Diagnostics.Process]::Start($psi)
 $proc.WaitForExit()
-[System.Threading.Tasks.Task]::WaitAll(@($tOut, $tErr), 5000) | Out-Null
 exit $proc.ExitCode

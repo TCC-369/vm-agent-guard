@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+slot="1"
+timeout_sec="600"
+remote=""
+pos=()
+
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --timeout) timeout_sec="${2:?missing value for --timeout}"; shift 2 ;;
+    --timeout=*) timeout_sec="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-wait [--slot N] [timeout_sec] [--remote NAME]" >&2; exit 0 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+
+if (( ${#pos[@]} >= 1 )); then timeout_sec="${pos[0]}"; fi
+if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-wait] invalid slot '$slot' (expected positive integer)" >&2
+  exit 2
+fi
+if ! [[ "$timeout_sec" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-wait] invalid timeout '$timeout_sec'" >&2
+  exit 2
+fi
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-wait] no Git remote configured" >&2
+  exit 1
+fi
+
+branch="relay/slot-${slot}"
+local_ref="refs/remotes/${remote}/${branch}"
+base_hash=$(git rev-parse HEAD)
+elapsed=0
+heartbeat_interval=30
+stall_warn_seconds=180
+last_snapshot=""
+unchanged_seconds=0
+stall_warned=0
+
+probe_status() {
+  local out first snapshot status_ref
+  status_ref="refs/remotes/${remote}/relay-status/slot-${slot}"
+  out=$(relay-log "$slot" 35 --remote "$remote" 2>/dev/null || true)
+  [[ -n "$out" ]] || return 0
+  first=$(git show "${status_ref}:status.txt" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+  if [[ -z "$first" ]]; then
+    first=$(git show "${status_ref}:status.txt"$'\r' 2>/dev/null | head -n 1 | tr -d '\r' || true)
+  fi
+  if [[ -z "$first" ]]; then
+    first=$(printf '%s\n' "$out" | head -n 1 | tr -d '\r')
+  fi
+  if [[ "$first" == *"STATUS: ERROR"* || "$first" == ERROR* ]]; then
+    echo "[relay-wait slot-${slot} +${elapsed}s] ERROR detected on host worker!" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  snapshot=$(printf '%s\n' "$out" | tail -n 3 | paste -sd ' | ' -)
+  if [[ "$snapshot" != "$last_snapshot" ]]; then
+    last_snapshot="$snapshot"
+    unchanged_seconds=0
+    stall_warned=0
+    echo "[relay-wait slot-${slot} +${elapsed}s] ${first} :: ${snapshot}"
+  else
+    unchanged_seconds=$((unchanged_seconds + heartbeat_interval))
+    if (( unchanged_seconds >= stall_warn_seconds && stall_warned == 0 )) && [[ "$first" == *"RUNNING"* ]]; then
+      stall_warned=1
+      echo "[relay-wait slot-${slot} +${elapsed}s] WARNING: RUNNING unchanged for ${unchanged_seconds}s; run 'relay-log ${slot} 50' to inspect." >&2
+    fi
+  fi
+}
+
+echo "[relay-wait] waiting for slot-${slot} (base: ${base_hash:0:7}, remote: ${remote}/${branch})..."
+while (( elapsed < timeout_sec )); do
+  sleep 5
+  elapsed=$((elapsed + 5))
+  if GIT_LFS_SKIP_SMUDGE=1 git fetch -q "$remote" "+refs/heads/${branch}:${local_ref}" 2>/dev/null; then
+    remote_hash=$(git rev-parse "$local_ref" 2>/dev/null || true)
+    if [[ -n "$remote_hash" && "$remote_hash" != "$base_hash" ]]; then
+      echo "[relay-wait] slot-${slot} pushed result (${remote_hash:0:7}); syncing..."
+      GIT_LFS_SKIP_SMUDGE=1 git reset --hard "$local_ref" -q
+      echo "========== .relay/CODEX_RESULT.md =========="
+      cat .relay/CODEX_RESULT.md 2>/dev/null || echo "(missing .relay/CODEX_RESULT.md)"
+      relay-pick --release "$slot" --force --remote "$remote" 2>/dev/null || true
+      exit 0
+    fi
+  fi
+  if (( elapsed % heartbeat_interval == 0 )); then
+    probe_status
+  fi
+done
+
+echo "[relay-wait] timed out after ${timeout_sec}s on slot-${slot}; run 'relay-wait --slot ${slot}' to continue." >&2
+exit 124

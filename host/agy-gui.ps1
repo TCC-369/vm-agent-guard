@@ -23,6 +23,24 @@ $AskPassExe      = Join-Path $DataDir "askpass.exe"
 $Vmrun       = [string]$cfg.vmrun_path
 $T3Exe       = [string]$cfg.t3_exe
 $VmUser      = if ($cfg.vm_user) { [string]$cfg.vm_user } else { "dev" }
+$FrontendMode = if ($cfg.frontend_mode) { [string]$cfg.frontend_mode } else { "t3code" }
+$ProxyMode    = if ($cfg.proxy_mode) { [string]$cfg.proxy_mode } else { "mihomo-pipe" }
+$QuotaProvider = if ($cfg.quota_provider) { [string]$cfg.quota_provider } else { "agy-usage" }
+$WorkspaceDir = if ($cfg.workspace_dir) { [string]$cfg.workspace_dir } else { "/home/$VmUser/workspace" }
+$SshAliasPrefix = if ($cfg.ssh_alias_prefix) { [string]$cfg.ssh_alias_prefix } else { "vm-slot-" }
+$adapterCandidates = @(
+    (Join-Path $DataDir "adapters\$FrontendMode.json"),
+    (Join-Path $Root "adapters\$FrontendMode.json")
+)
+$adapterPath = $adapterCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+$FrontendAdapter = $null
+if ($adapterPath) { try { $FrontendAdapter = Get-Content $adapterPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch {} }
+if (-not $FrontendAdapter) {
+    $FrontendAdapter = [pscustomobject]@{ id = "t3code"; label = "T3 Code"; guest_port = 3773; launch = '${t3_exe}' }
+}
+$script:FrontendAdapter = $FrontendAdapter
+$script:FrontendAdapterId = [string]$FrontendAdapter.id
+$script:FrontendLabel = [string]$FrontendAdapter.label
 $PipeName    = if ($cfg.mihomo_pipe_name) { [string]$cfg.mihomo_pipe_name } else { $PipeName }
 $DelayUrl    = if ($cfg.delay_test_url -and $cfg.delay_test_url -notlike "<*>") { [string]$cfg.delay_test_url } else { $DelayUrl }
 $SlotCount   = [int]$cfg.slots
@@ -612,7 +630,7 @@ function Read-VmCredDpapi {
 
                         <ComboBox x:Name="CmbSlot" Style="{StaticResource DarkCombo}" Margin="0,0,0,10" />
 
-                        <Grid>
+                        <Grid x:Name="PnlNodeRow">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition />
                                 <ColumnDefinition Width="8" />
@@ -628,7 +646,7 @@ function Read-VmCredDpapi {
                 </Border>
 
                 <!-- 卡片 2：双模型池额度可视化 -->
-                <Border CornerRadius="14" Background="#141822" BorderBrush="#1E2433" BorderThickness="1" Padding="14" Margin="0,0,0,14">
+                <Border x:Name="BdQuotaCard" CornerRadius="14" Background="#141822" BorderBrush="#1E2433" BorderThickness="1" Padding="14" Margin="0,0,0,14">
                     <StackPanel>
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
@@ -820,7 +838,8 @@ if (Test-Path $IconPath) {
 # 绑定控件
 $names = @(
     "DragBar","BtnMin","BtnClose","BdStatusPill","DotStatus","TxtStatus",
-    "BdCooldown","TxtCooldown","BtnSlotPill1","BtnSlotPill2","BtnSlotPill3","BtnSlotPill4","BtnSlotPill5","CmbSlot","CmbNode","BtnSwitchNode","BtnPingNode",
+    "BdCooldown","TxtCooldown","BtnSlotPill1","BtnSlotPill2","BtnSlotPill3","BtnSlotPill4","BtnSlotPill5","CmbSlot","PnlNodeRow","CmbNode","BtnSwitchNode","BtnPingNode",
+    "BdQuotaCard",
     "BdQuotaSrc","TxtQuotaSrc","TxtQuotaTime","BtnQuotaRefresh",
     "BarGem5h","TxtGem5hPct","TxtGem5hRst","BarGemWk","TxtGemWkPct","TxtGemWkRst",
     "Bar3p5h","Txt3p5hPct","Txt3p5hRst","Bar3pWk","Txt3pWkPct","Txt3pWkRst",
@@ -830,6 +849,9 @@ $names = @(
 foreach ($n in $names) {
     Set-Variable -Name "ui$n" -Value ($window.FindName($n)) -Scope Script
 }
+$uiPnlNodeRow.Visibility = if ($ProxyMode -in @("socks5", "none")) { "Collapsed" } else { "Visible" }
+$uiBdQuotaCard.Visibility = if ($QuotaProvider -eq "none") { "Collapsed" } else { "Visible" }
+if ($script:FrontendAdapterId -eq "t3code") { $uiBtnT3.Content = "打开 T3 Code" } else { $uiBtnT3.Content = "打开 $($script:FrontendLabel)" }
 
 function Set-Toast([string]$Msg, $Color = $bMuted) {
     $oneLine = ($Msg -replace "[\r\n]+", " ").Trim()
@@ -1498,11 +1520,27 @@ $uiBtnTunnel.Add_Click({
 })
 
 $uiBtnT3.Add_Click({
-    if (Test-Path $T3Exe) {
-        Start-Process -FilePath $T3Exe | Out-Null
-        Set-Toast "已打开 T3 Code" $bGreen
+    $launchId = $script:FrontendAdapterId
+    if ($launchId -eq 't3code') {
+        if (Test-Path $T3Exe) {
+            Start-Process -FilePath $T3Exe | Out-Null
+            Set-Toast "已打开 T3 Code" $bGreen
+        } else {
+            Set-Toast "未找到 T3 Code" $bRed
+        }
+    } elseif ($launchId -eq 'vscode-ssh') {
+        $slot = Get-Slot
+        $alias = "$SshAliasPrefix$slot"
+        $launchArgs = "--remote ssh-remote+$alias $WorkspaceDir"
+        Start-Process -FilePath 'code' -ArgumentList $launchArgs | Out-Null
+        Set-Toast "已打开 VS Code" $bGreen
+    } elseif ($launchId -eq 'terminal') {
+        $slot = Get-Slot
+        $alias = "$SshAliasPrefix$slot"
+        Start-Process -FilePath 'wt.exe' -ArgumentList "ssh $alias" | Out-Null
+        Set-Toast "已打开 Terminal" $bGreen
     } else {
-        Set-Toast "未找到 T3 Code" $bRed
+        Set-Toast "未知前端适配器：$launchId" $bRed
     }
 })
 

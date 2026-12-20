@@ -7,9 +7,11 @@ if (-not $InstallDir) { $InstallDir = Join-Path $RepoRoot 'runtime' }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 # 1) Copy host scripts
-foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','setup-host-admin.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
+foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','git-only-gate.py','sync-ssh-config.ps1','setup-host-admin.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
     Copy-Item -Path (Join-Path "$RepoRoot\host" $f) -Destination (Join-Path $InstallDir $f) -Force
 }
+New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'adapters') | Out-Null
+Copy-Item -Path (Join-Path $RepoRoot 'adapters\*.json') -Destination (Join-Path $InstallDir 'adapters') -Force
 
 # 2) Generate config.json if absent (auto-detect installed paths)
 $cfgPath = Join-Path $InstallDir 'config.json'
@@ -31,6 +33,11 @@ if (-not (Test-Path $cfgPath)) {
     [System.IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "Created config: $cfgPath (please review paths before first launch)" -ForegroundColor Green
 }
+
+# Populate the marked SSH alias block without touching user content outside it.
+$syncScript = Join-Path $InstallDir 'sync-ssh-config.ps1'
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $syncScript -ConfigPath $cfgPath
+if ($LASTEXITCODE -ne 0) { throw "SSH config synchronization failed with exit code $LASTEXITCODE" }
 
 # 3) Generate dedicated SSH keypair (never committed)
 $keyPath = Join-Path $InstallDir "id_ed25519_agyguard"

@@ -1,0 +1,6 @@
+{
+  "id": "terminal",
+  "label": "Terminal",
+  "guest_port": 0,
+  "launch": "wt.exe ssh ${ssh_alias}"
+}

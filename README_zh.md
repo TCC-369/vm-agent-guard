@@ -4,7 +4,7 @@
 
 ![PowerShell](https://img.shields.io/badge/host-PowerShell-blue) ![Ubuntu](https://img.shields.io/badge/guest-Ubuntu%2024.04-orange) ![MIT](https://img.shields.io/badge/license-MIT-green)
 
-![AgyGuard WPF Dashboard](docs/dashboard-preview.png)
+<!-- TODO：在获得批准的本地运行后补充经过清理的面板截图。 -->
 
 演示 GIF 预留为 `docs/demo.gif`。当前仓库不声称已经运行真实虚拟机或完成在线镜像下载。
 
@@ -34,7 +34,7 @@ flowchart LR
 ## 快速开始
 
 1. 复制 `config.example.json` 为 `config.json`，填写模板和 VMware 路径。
-2. 运行 `./install.ps1`，再以管理员运行一次 `./runtime/setup-host-admin.ps1`。这一次 UAC 会注册 OpenSSH、防火墙、裸仓库和 `id_ed25519_relay`。
+2. 运行 `./install.ps1`，再以管理员运行一次 `host/setup-host-admin.ps1`。这一次 UAC 会注册 OpenSSH、防火墙、裸仓库和 `id_ed25519_relay`。
 3. 完成 Slot 1 后，Slot 2..N 的克隆不再需要管理员步骤，也不需要虚拟机密码，因为单个受限 relay key 已经注册。
 4. 手动准备 Ubuntu 24.04 模板，或参考 cloud-init 示例。把 `guest/` 放入模板后运行 `00-install-template-tools.sh`。
 5. 执行 `host/clone-vm.ps1 -Slot 1`，再执行 `host/bootstrap-vm.ps1 -Slot 1`，脚本会通过 SSH 标准输入上传 guest 脚本。
@@ -79,8 +79,19 @@ flowchart LR
 
 - [English README](README.md)
 - [虚拟机模板指南](docs/vm-template-guide.md)
+- [已有仓库接入指南](docs/onboarding-existing-repo.md)
+- [架构说明](docs/architecture.md)
+- [故障排查百科](docs/troubleshooting.md)
+- [适配器契约](adapters/README.md)
+- [贡献指南](CONTRIBUTING.md)
+- [安全策略](SECURITY.md)
+- [变更日志](CHANGELOG.md)
 - [Cloud-init 示例](cloud-init/)
 
 ## 许可证
 
 MIT，见 [LICENSE](LICENSE)。
+
+配置支持 `frontend_mode`：`t3code`、`vscode-ssh`、`terminal`，支持 `proxy_mode`：`mihomo-pipe`、`socks5`、`none`。`quota_provider` 可设为 `agy-usage` 或 `none`。默认 Git gate 是 `host/git-only-gate.ps1`，`host/git-only-gate.py` 是可选 Python 替代实现。
+
+Relay v2.2 ˵����[docs/relay-v2.2.md](docs/relay-v2.2.md)

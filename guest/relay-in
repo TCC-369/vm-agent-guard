@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+slot="1"
+remote=""
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-in [--slot N] [--remote NAME]" >&2; exit 0 ;;
+    *) echo "usage: relay-in [--slot N] [--remote NAME]" >&2; exit 2 ;;
+  esac
+done
+
+if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-in] invalid slot '$slot' (expected positive integer)" >&2
+  exit 2
+fi
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-in] no Git remote configured" >&2
+  exit 1
+fi
+
+branch="relay/slot-${slot}"
+local_ref="refs/remotes/${remote}/${branch}"
+GIT_LFS_SKIP_SMUDGE=1 git fetch "$remote" "+refs/heads/${branch}:${local_ref}"
+GIT_LFS_SKIP_SMUDGE=1 git checkout -B "$branch" "$local_ref"
+echo "========== .relay/CODEX_RESULT.md =========="
+if [[ -f .relay/CODEX_RESULT.md ]]; then
+  cat .relay/CODEX_RESULT.md
+else
+  echo "(missing .relay/CODEX_RESULT.md)"
+fi
+echo "========== git diff --stat =========="
+if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+  git diff --stat HEAD~1 HEAD
+else
+  git status -s
+fi

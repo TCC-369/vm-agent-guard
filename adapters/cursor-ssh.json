@@ -1,0 +1,7 @@
+{
+  "id": "cursor-ssh",
+  "label": "Cursor Remote-SSH",
+  "status": "community-template",
+  "guest_port": 0,
+  "launch": "cursor --remote ssh-remote+${ssh_alias} ${workdir}"
+}

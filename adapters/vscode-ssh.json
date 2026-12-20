@@ -1,0 +1,6 @@
+{
+  "id": "vscode-ssh",
+  "label": "VS Code",
+  "guest_port": 0,
+  "launch": "code --remote ssh-remote+${ssh_alias} ${workdir}"
+}

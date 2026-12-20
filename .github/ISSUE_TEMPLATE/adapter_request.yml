@@ -1,0 +1,41 @@
+name: Adapter request
+description: Propose a focused frontend adapter template.
+title: "[Adapter]: "
+labels:
+  - adapter
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Adapter requests must stay within the documented SSH boundary. Do not include credentials or downloaded binaries.
+  - type: input
+    id: client
+    attributes:
+      label: Client and version
+      description: Name the client and the version tested locally.
+    validations:
+      required: true
+  - type: textarea
+    id: launch
+    attributes:
+      label: Proposed six-line adapter
+      description: Provide the JSON launch template using only documented substitutions.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Local reproduction
+      description: Explain the offline reproduction and the observed SSH or loopback boundary.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety checks
+      options:
+        - label: I removed credentials, tokens, private keys, and personal paths.
+          required: true
+        - label: I am requesting a template and am not claiming an unverified integration is core.
+          required: true

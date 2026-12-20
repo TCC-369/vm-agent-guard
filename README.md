@@ -4,7 +4,7 @@ Run autonomous AI coding agents inside headless, zero-leak Linux VMs on Windows 
 
 [![PowerShell](https://img.shields.io/badge/host-PowerShell-blue)](https://learn.microsoft.com/powershell/) [![Ubuntu](https://img.shields.io/badge/guest-Ubuntu%2024.04-orange)](https://ubuntu.com/) [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-![AgyGuard WPF Dashboard](docs/dashboard-preview.png)
+<!-- TODO: add a real sanitized dashboard screenshot after an approved local run. -->
 
 > Demo GIF placeholder: `docs/demo.gif` can be added by a maintainer after a real run. No live VM or image download is claimed by this repository snapshot.
 
@@ -34,7 +34,7 @@ The host owns orchestration and presentation. The guest owns the agent process a
 ## Quick start
 
 1. Copy `config.example.json` to `config.json` and set the template and VMware paths.
-2. Run `./install.ps1`, then run `./runtime/setup-host-admin.ps1` once with elevation. This one UAC step registers OpenSSH, firewall rules, the bare repository, and `id_ed25519_relay`.
+2. Run `./install.ps1`, then run `host/setup-host-admin.ps1` once with elevation. This one UAC step registers OpenSSH, firewall rules, the bare repository, and `id_ed25519_relay`.
 3. Clone Slot 1 and bootstrap it. Cloning Slots 2..N then requires zero further Administrator steps and zero VM passwords because the single restricted relay key is already registered.
 4. Build an Ubuntu 24.04 template manually, or use the cloud-init examples. Copy `guest/` into the template and run `00-install-template-tools.sh`.
 5. Run `host/clone-vm.ps1 -Slot 1`, then `host/bootstrap-vm.ps1 -Slot 1` to upload guest steps through SSH stdin.
@@ -86,14 +86,25 @@ The first host setup is one Administrator action. Additional slot cloning is des
 
 ## Configuration
 
-`config.example.json` is a generic template. It supports `frontend_mode` values `t3code`, `vscode-ssh`, and `terminal`, plus `proxy_mode` values `socks5` and `none`. Keep generated `config.json`, state, quotas, keys, images, and logs ignored by Git.
+`config.example.json` is a generic template. It supports `frontend_mode` values `t3code`, `vscode-ssh`, and `terminal`, plus `proxy_mode` values `mihomo-pipe`, `socks5`, and `none`. `quota_provider` accepts `agy-usage` or `none`. Keep generated `config.json`, state, quotas, keys, images, and logs ignored by Git.
+
+The canonical zero-dependency Git gate is `host/git-only-gate.ps1`. It forwards binary pack data with .NET `BaseStream.CopyToAsync`. `host/git-only-gate.py` is an optional Python alternative and is copied by `install.ps1` for installations that explicitly need it.
 
 ## Documentation
 
 - [中文说明](README_zh.md)
 - [VM template guide](docs/vm-template-guide.md)
+- [Existing repository onboarding](docs/onboarding-existing-repo.md)
+- [Architecture](docs/architecture.md)
+- [Troubleshooting encyclopedia](docs/troubleshooting.md)
+- [Adapter contract](adapters/README.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 - [Cloud-init examples](cloud-init/)
 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Relay v2.2 guide: [docs/relay-v2.2.md](docs/relay-v2.2.md)

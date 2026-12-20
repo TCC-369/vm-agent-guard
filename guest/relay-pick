@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+remote=""
+claim=0
+release_slot=""
+force_release=0
+owner="${RELAY_OWNER:-$(hostname -s 2>/dev/null || hostname)-$$}"
+ttl="${RELAY_LOCK_TTL:-900}"
+
+while (($#)); do
+  case "$1" in
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    --claim) claim=1; shift ;;
+    --release) release_slot="${2:?missing slot for --release}"; shift 2 ;;
+    --release=*) release_slot="${1#*=}"; shift ;;
+    --force) force_release=1; shift ;;
+    --owner) owner="${2:?missing value for --owner}"; shift 2 ;;
+    --owner=*) owner="${1#*=}"; shift ;;
+    --ttl) ttl="${2:?missing value for --ttl}"; shift 2 ;;
+    --ttl=*) ttl="${1#*=}"; shift ;;
+    -h|--help)
+      echo "usage: relay-pick [--remote NAME] [--claim] [--owner ID] [--ttl SEC] | --release N [--force]" >&2
+      exit 0 ;;
+    *) echo "usage: relay-pick [--remote NAME] [--claim] [--owner ID] [--ttl SEC] | --release N [--force]" >&2; exit 2 ;;
+  esac
+done
+
+if ! [[ "$ttl" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-pick] invalid ttl '$ttl'" >&2
+  exit 2
+fi
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-pick] no Git remote configured" >&2
+  exit 1
+fi
+
+read_lock_info() {
+  local s="$1"
+  local lock_ref="refs/heads/relay-lock/slot-${s}"
+  local local_ref="refs/remotes/${remote}/relay-lock/slot-${s}"
+  local oid
+  oid=$(GIT_LFS_SKIP_SMUDGE=1 git ls-remote --heads "$remote" "$lock_ref" 2>/dev/null | awk '{print $1; exit}' || true)
+  if [[ -z "$oid" ]]; then
+    printf 'UNLOCKED|0000000000000000000000000000000000000000||0|0\n'
+    return 0
+  fi
+  if ! GIT_LFS_SKIP_SMUDGE=1 git fetch -q "$remote" "+${lock_ref}:${local_ref}" 2>/dev/null; then
+    printf 'LOCKED|%s|unknown|0|%s\n' "$oid" "$ttl"
+    return 0
+  fi
+  local blob l_owner l_ts l_ttl now
+  blob=$(git show "${local_ref}:lock.txt" 2>/dev/null | tr -d '\r' || true)
+  l_owner=$(printf '%s\n' "$blob" | awk -F= '$1=="owner"{print $2; exit}')
+  l_ts=$(printf '%s\n' "$blob" | awk -F= '$1=="ts"{print $2; exit}')
+  l_ttl=$(printf '%s\n' "$blob" | awk -F= '$1=="ttl"{print $2; exit}')
+  [[ "$l_ts" =~ ^[0-9]+$ ]] || l_ts=0
+  [[ "$l_ttl" =~ ^[1-9][0-9]*$ ]] || l_ttl="$ttl"
+  now=$(date +%s)
+  if (( l_ts > 0 && (now - l_ts) < l_ttl )); then
+    printf 'LOCKED|%s|%s|%s|%s\n' "$oid" "${l_owner:-unknown}" "$l_ts" "$l_ttl"
+  else
+    printf 'EXPIRED|%s|%s|%s|%s\n' "$oid" "${l_owner:-unknown}" "$l_ts" "$l_ttl"
+  fi
+}
+
+if [[ -n "$release_slot" ]]; then
+  if ! [[ "$release_slot" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[relay-pick] invalid slot '$release_slot'" >&2
+    exit 2
+  fi
+  info=$(read_lock_info "$release_slot")
+  IFS='|' read -r st oid l_owner _ _ <<< "$info"
+  if [[ "$st" == "UNLOCKED" ]]; then
+    exit 0
+  fi
+  if (( ! force_release )) && [[ "$st" == "LOCKED" && -n "$l_owner" && "$l_owner" != "$owner" ]]; then
+    echo "[relay-pick] slot-${release_slot} locked by '$l_owner' (pass --force to override)" >&2
+    exit 1
+  fi
+  GIT_LFS_SKIP_SMUDGE=1 git push -q "$remote" "--force-with-lease=refs/heads/relay-lock/slot-${release_slot}:${oid}" ":refs/heads/relay-lock/slot-${release_slot}"
+  exit 0
+fi
+
+try_claim_slot() {
+  local s="$1" expected_oid="$2"
+  local now blob_oid tree_oid commit_oid lease_arg
+  now=$(date +%s)
+  blob_oid=$(printf 'owner=%s\nts=%s\nttl=%s\n' "$owner" "$now" "$ttl" | git hash-object -w --stdin)
+  tree_oid=$(printf '100644 blob %s\tlock.txt\n' "$blob_oid" | git mktree)
+  commit_oid=$(printf 'relay-lock slot-%s owner=%s\n' "$s" "$owner" | git commit-tree "$tree_oid")
+  if [[ "$expected_oid" == "0000000000000000000000000000000000000000" ]]; then
+    lease_arg="--force-with-lease=refs/heads/relay-lock/slot-${s}:"
+  else
+    lease_arg="--force-with-lease=refs/heads/relay-lock/slot-${s}:${expected_oid}"
+  fi
+  GIT_LFS_SKIP_SMUDGE=1 git push -q "$remote" "$lease_arg" "${commit_oid}:refs/heads/relay-lock/slot-${s}" 2>/dev/null
+}
+
+overview=$(relay-log all --remote "$remote" 2>/dev/null || true)
+if [[ -z "$overview" ]] || [[ "$overview" == *"no slots found"* ]]; then
+  echo "[relay-pick] no relay slots found on remote '$remote'" >&2
+  exit 1
+fi
+
+declare -a busy_notes=()
+while IFS= read -r line; do
+  clean=$(printf '%s' "$line" | tr -d '\r' | sed -E $'s/\x1b\\[[0-9;]*m//g')
+  if [[ "$clean" =~ ^\[slot-([1-9][0-9]*)\][[:space:]]+(.*)$ ]]; then
+    s="${BASH_REMATCH[1]}"
+    body="${BASH_REMATCH[2]}"
+    if [[ "$body" == *"STATUS: IDLE"* || "$body" == IDLE* ]]; then
+      info=$(read_lock_info "$s")
+      IFS='|' read -r st oid l_owner _ _ <<< "$info"
+      if [[ "$st" == "LOCKED" && "$l_owner" != "$owner" ]]; then
+        busy_notes+=("[slot-${s}] IDLE but locked by ${l_owner}")
+        continue
+      fi
+      if (( claim )); then
+        if try_claim_slot "$s" "$oid"; then
+          printf '%s\n' "$s"
+          exit 0
+        fi
+        busy_notes+=("[slot-${s}] race lost during atomic claim")
+        continue
+      fi
+      printf '%s\n' "$s"
+      exit 0
+    else
+      busy_notes+=("[slot-${s}] ${body}")
+    fi
+  fi
+done <<< "$overview"
+
+echo "[relay-pick] all relay slots are busy or locked:" >&2
+printf '  %s\n' "${busy_notes[@]}" >&2
+exit 1

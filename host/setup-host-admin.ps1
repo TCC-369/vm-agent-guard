@@ -1,8 +1,14 @@
-param([switch]$BridgeLocalGateway)
-
+﻿[CmdletBinding()]
+param([switch]$SelfElevate)
 $ErrorActionPreference = "Stop"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) { throw "Please run this script as Administrator." }
+if (-not $isAdmin) {
+    if ($SelfElevate) {
+        $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") -Verb RunAs -Wait -PassThru
+        exit $proc.ExitCode
+    }
+    throw "Please run this script as Administrator (or pass -SelfElevate)."
+}
 
 $Root = Split-Path -Parent $PSScriptRoot
 $configCandidates = @((Join-Path $PSScriptRoot 'config.json'), (Join-Path $Root 'config.json'), (Join-Path $Root 'runtime\config.json'))
@@ -10,10 +16,11 @@ $ConfigPath = if ($env:AGYGUARD_CONFIG) { $env:AGYGUARD_CONFIG } else { $configC
 if (-not $ConfigPath) { throw 'Missing config.json.' }
 $cfg = Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $HostIp    = [string]$cfg.host_vmnet_ip
+$BareRoot  = if ($cfg.bare_root) { [string]$cfg.bare_root } elseif ($cfg.relay -and $cfg.relay.bare_root) { [string]$cfg.relay.bare_root } else { Split-Path -Parent ([string]$cfg.bare_repo) }
 $Subnet    = "$($cfg.subnet_prefix).0/24"
 $BasePort  = [int]$cfg.base_proxy_port
 $PortEnd   = $BasePort + [int]$cfg.slots
-$BareRepo  = [string]$cfg.bare_repo
+$BareRepo  = if ($cfg.bare_repo) { [string]$cfg.bare_repo } else { Join-Path $BareRoot 'project.git' }
 $VmRoot    = [string]$cfg.vm_root
 
 # 1) Ensure OpenSSH Server is installed
@@ -68,16 +75,21 @@ foreach ($r in $rules) {
     New-NetFirewallRule -DisplayName $r.Name -Direction Inbound -Action Allow -Protocol TCP -LocalPort $r.Port -RemoteAddress $Subnet -Profile Any | Out-Null
 }
 
-# 5) Create directories & bare Git relay
-foreach ($d in @($VmRoot, (Split-Path $BareRepo), (Join-Path $VmRoot "shared_ro"), (Join-Path $VmRoot "drop"))) {
+# 5) Create directories, persist bare_root for multi-repo gate & initialize bare Git relay
+foreach ($d in @($VmRoot, $BareRoot, (Split-Path $BareRepo), (Join-Path $VmRoot "shared_ro"), (Join-Path $VmRoot "drop"))) {
     New-Item -ItemType Directory -Force -Path $d | Out-Null
+}
+if (-not $cfg.bare_root -and $BareRoot) {
+    $cfg | Add-Member -NotePropertyName 'bare_root' -NotePropertyValue $BareRoot -Force
+    [IO.File]::WriteAllText($ConfigPath, (($cfg | ConvertTo-Json -Depth 10) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+}
+$srcGate = Join-Path $PSScriptRoot 'git-only-gate.ps1'
+$dstGate = Join-Path (Split-Path $relayPubPath) 'git-only-gate.ps1'
+if ((Test-Path -LiteralPath $srcGate -PathType Leaf) -and ([IO.Path]::GetFullPath($srcGate) -ine [IO.Path]::GetFullPath($dstGate))) {
+    Copy-Item -LiteralPath $srcGate -Destination $dstGate -Force
 }
 if (-not (Test-Path (Join-Path $BareRepo "HEAD"))) {
     & ([string]$cfg.git_exe) init --bare $BareRepo | Out-Null
-}
-
-if ($BridgeLocalGateway) {
-    New-NetFirewallRule -DisplayName 'vm-agent-guard bridge gateway' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -RemoteAddress $Subnet -Profile Any -ErrorAction SilentlyContinue | Out-Null
 }
 
 # Optional: bridge a local OpenAI/Codex-compatible gateway (e.g. Magpie) ONLY onto VMnet8.
@@ -90,4 +102,4 @@ if ($cfg.codex_gateway -and $cfg.codex_gateway.enabled) {
     New-NetFirewallRule -DisplayName "AgyVM-Codex-Gateway-$gwPort" -Direction Inbound -Action Allow -Protocol TCP -LocalPort $gwPort -RemoteAddress $Subnet -Profile Any | Out-Null
     Write-Host "Optional Codex gateway bridged on ${HostIp}:${gwPort} -> 127.0.0.1:${gwPort}" -ForegroundColor Cyan
 }
-Write-Host "Host admin setup complete (sshd bound strictly to $HostIp:22)." -ForegroundColor Green
+Write-Host "Host admin setup complete (sshd bound strictly to ${HostIp}:22)." -ForegroundColor Green

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vm-agent-guard.local/schemas/adapter.schema.json",
+  "title": "vm-agent-guard adapter",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "label", "guest_port", "launch"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": ["core", "community-template"],
+      "default": "core"
+    },
+    "guest_port": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "launch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    }
+  }
+}

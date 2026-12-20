@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][ValidateSet('status','start','stop','tunnel')][string]$Action,
     [ValidateRange(1,5)][int]$Slot,
     [switch]$NoGui,
@@ -19,6 +19,7 @@ $user = [string]$cfg.vm_user
 $sshPort = if ($cfg.ssh_port) { [int]$cfg.ssh_port } else { 22 }
 $baseTunnel = [int]$cfg.base_tunnel_port
 $cooldownHours = [double]$cfg.cooldown_hours
+$ipCheckUrl = if ($cfg.ip_check_url) { [string]$cfg.ip_check_url } else { '' }
 
 function Get-State {
     if (Test-Path $statePath) { return (Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json) }
@@ -38,8 +39,8 @@ function Get-Running {
 }
 function Read-ExitIp([int]$value) {
     $meta = Get-Meta $value
-    if (-not $cfg.host_vmnet_ip -or $cfg.proxy_mode -eq 'none') { return '' }
-    try { return (& curl.exe -s --max-time 5 -x "socks5h://$($cfg.host_vmnet_ip):$([int]$cfg.base_proxy_port + $value)" $cfg.delay_test_url).Trim() } catch { return '' }
+    if (-not $cfg.host_vmnet_ip -or $cfg.proxy_mode -eq 'none' -or -not $ipCheckUrl) { return '' }
+    try { return (& curl.exe -s --max-time 5 -x "socks5h://$($cfg.host_vmnet_ip):$([int]$cfg.base_proxy_port + $value)" $ipCheckUrl).Trim() } catch { return '' }
 }
 function Ensure-Slot([int]$value) { if ($value -lt 1 -or $value -gt $slots) { throw "Slot must be between 1 and $slots." } }
 
@@ -60,6 +61,12 @@ switch ($Action) {
         Ensure-Slot $Slot
         $meta = Get-Meta $Slot
         if (-not (Test-Path $meta.Vmx)) { throw "VMX not found: $($meta.Vmx)" }
+        $running = @(Get-Running)
+        $metaPath = [IO.Path]::GetFullPath($meta.Vmx)
+        $other = @($running | Where-Object {
+            try { [IO.Path]::GetFullPath($_) -ne $metaPath } catch { $true }
+        })
+        if ($other.Count -gt 0 -and -not $Force) { throw "Another VM is already running: $($other[0])" }
         if (-not $Force -and $state.LastStopUtc -and $state.LastSlot -and $state.LastSlot -ne "slot-$Slot") {
             $last = [DateTimeOffset]::Parse([string]$state.LastStopUtc).UtcDateTime
             if (((Get-Date).ToUniversalTime() - $last).TotalHours -lt $cooldownHours) { Write-Warning ('Cooldown notice: less than {0}h since last stop (continuing without blocking).' -f $cooldownHours) }

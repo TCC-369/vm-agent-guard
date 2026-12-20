@@ -10,7 +10,7 @@ This guide describes the two supported starting points and the three host fronte
 4. Copy `guest/` into the VM and run `00-install-template-tools.sh`.
 5. Keep the template powered off before cloning a slot.
 
-The host bootstrapper uploads scripts over SSH standard input. VMware Shared Folders are optional and are not part of the bootstrap trust boundary. `install.ps1` generates one `id_ed25519_relay` key. The first elevated `runtime/setup-host-admin.ps1` run registers it with the forced-command Git gate. Slot 2 and later clones use that relay key with zero additional Administrator steps and zero passwords.
+The host bootstrapper uploads scripts over SSH standard input. VMware Shared Folders are optional and are not part of the bootstrap trust boundary. `install.ps1` generates one `id_ed25519_relay` key. The first elevated `host/setup-host-admin.ps1` run registers it with the forced-command Git gate. Slot 2 and later clones use that relay key with zero additional Administrator steps and zero passwords.
 
 ## Ubuntu cloud image
 
@@ -51,3 +51,7 @@ An optional Codex or local gateway bridge belongs in a separate host integration
 ## Mihomo override
 
 Copy `host/mihomo-override.example.js` into the local Mihomo override directory and replace the placeholder node names. It always includes a `REJECT` fallback. This project intentionally provides no YAML override because a YAML `rules:` block can wipe the user's existing rules.
+
+## Adapter and proxy settings
+
+The supported proxy modes are `mihomo-pipe`, `socks5`, and `none`. The canonical Git gate is `host/git-only-gate.ps1`, which is dependency-free and binary-safe. `host/git-only-gate.py` remains an optional Python alternative.

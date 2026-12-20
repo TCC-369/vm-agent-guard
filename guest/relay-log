@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+slot="all"
+lines="30"
+remote=""
+pos=()
+
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --lines) lines="${2:?missing value for --lines}"; shift 2 ;;
+    --lines=*) lines="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-log [N|all] [lines] [--slot N|all] [--lines M] [--remote NAME]" >&2; exit 0 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+
+if (( ${#pos[@]} >= 1 )); then slot="${pos[0]}"; fi
+if (( ${#pos[@]} >= 2 )); then lines="${pos[1]}"; fi
+if (( ${#pos[@]} > 2 )); then
+  echo "usage: relay-log [N|all] [lines] [--slot N|all] [--lines M] [--remote NAME]" >&2
+  exit 2
+fi
+
+if [[ "$slot" != "all" && ! "$slot" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-log] invalid slot '$slot' (expected positive integer or 'all')" >&2
+  exit 2
+fi
+if ! [[ "$lines" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-log] invalid line count '$lines'" >&2
+  exit 2
+fi
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-log] no Git remote configured" >&2
+  exit 1
+fi
+
+read_status_blob() {
+  local ref="$1"
+  if git cat-file -e "${ref}:status.txt" 2>/dev/null; then
+    git show "${ref}:status.txt" 2>/dev/null | tr -d '\r'
+    return 0
+  fi
+  if git cat-file -e "${ref}:status.txt"$'\r' 2>/dev/null; then
+    git show "${ref}:status.txt"$'\r' 2>/dev/null | tr -d '\r'
+    return 0
+  fi
+  local oid
+  oid=$(git ls-tree "$ref" 2>/dev/null | awk '$2=="blob"{print $3; exit}')
+  if [[ -n "$oid" ]]; then
+    git cat-file -p "$oid" 2>/dev/null | tr -d '\r'
+    return 0
+  fi
+  return 1
+}
+
+highlight_error() {
+  local line="$1"
+  if [[ "$line" == *"ERROR"* ]]; then
+    printf '\033[1;31m%s\033[0m\n' "$line"
+  else
+    printf '%s\n' "$line"
+  fi
+}
+
+if [[ "$slot" == "all" ]]; then
+  mapfile -t slots < <(
+    GIT_LFS_SKIP_SMUDGE=1 git ls-remote --heads "$remote" 'refs/heads/relay/slot-*' 'refs/heads/relay-status/slot-*' 2>/dev/null \
+      | awk '{print $2}' \
+      | sed -E 's#^refs/heads/(relay|relay-status)/slot-##' \
+      | grep -E '^[1-9][0-9]*$' \
+      | sort -n -u
+  )
+  if (( ${#slots[@]} == 0 )); then
+    echo "[relay-log] no slots found on remote '$remote'"
+    exit 0
+  fi
+  for s in "${slots[@]}"; do
+    local_ref="refs/remotes/${remote}/relay-status/slot-${s}"
+    if GIT_LFS_SKIP_SMUDGE=1 git fetch -q "$remote" "+refs/heads/relay-status/slot-${s}:${local_ref}" 2>/dev/null; then
+      first=$(read_status_blob "$local_ref" | head -n 1 || true)
+      if [[ -t 1 && "$first" == *"ERROR"* ]]; then
+        printf '[slot-%s] \033[1;31m%s\033[0m\n' "$s" "${first:-(empty status.txt)}"
+      else
+        printf '[slot-%s] %s\n' "$s" "${first:-(empty status.txt)}"
+      fi
+    else
+      printf '[slot-%s] (no status reported yet)\n' "$s"
+    fi
+  done
+  exit 0
+fi
+
+local_ref="refs/remotes/${remote}/relay-status/slot-${slot}"
+if ! GIT_LFS_SKIP_SMUDGE=1 git fetch -q "$remote" "+refs/heads/relay-status/slot-${slot}:${local_ref}" 2>/dev/null; then
+  echo "[relay-log] slot-${slot} has not reported status yet"
+  exit 0
+fi
+
+content=$(read_status_blob "$local_ref" | tail -n "$lines" || true)
+if [[ -t 1 ]]; then
+  while IFS= read -r line; do
+    highlight_error "$line"
+  done <<< "$content"
+else
+  printf '%s\n' "$content"
+fi

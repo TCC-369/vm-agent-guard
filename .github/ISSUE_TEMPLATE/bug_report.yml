@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible defect in vm-agent-guard.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove credentials, private keys, VM images, and personal paths before submitting.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Which release or commit shows the problem?
+      placeholder: v0.2.0-dev or commit SHA
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, PowerShell version, Git Bash version, and guest distribution.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Include the smallest offline command sequence that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and logs
+      description: Redact secrets and include the exact error text.
+    validations:
+      required: true

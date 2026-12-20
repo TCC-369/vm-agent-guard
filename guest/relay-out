@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+slot="auto"
+remote=""
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-out [--slot <N|auto>] [--remote NAME]" >&2; exit 0 ;;
+    *) echo "usage: relay-out [--slot <N|auto>] [--remote NAME]" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-out] no Git remote configured" >&2
+  exit 1
+fi
+
+if [[ "$slot" == "auto" ]]; then
+  slot=$(relay-pick --claim --remote "$remote")
+fi
+if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-out] invalid slot '$slot' (expected positive integer or 'auto')" >&2
+  exit 2
+fi
+
+branch="relay/slot-${slot}"
+prev_branch=$(git rev-parse --abbrev-ref HEAD)
+git checkout -B "$branch"
+git add -A
+git commit -m "wip: handoff slot-${slot} from ${prev_branch} $(date +%Y%m%d-%H%M)" --allow-empty
+GIT_LFS_SKIP_SMUDGE=1 git push -f "$remote" "${branch}:refs/heads/${branch}"
+echo ">>> dispatched slot-${slot} (from ${prev_branch}) to ${remote}/${branch}"

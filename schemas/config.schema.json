@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vm-agent-guard.local/schemas/config.schema.json",
+  "title": "vm-agent-guard configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "config_version": {
+      "type": "integer",
+      "enum": [1, 2],
+      "default": 1,
+      "description": "Flat v0.2.0 configuration is version 1. Version 2 reserves the nested v0.3.0 structure."
+    },
+    "frontend_mode": {
+      "type": "string",
+      "enum": ["t3code", "vscode-ssh", "terminal"],
+      "default": "t3code"
+    },
+    "proxy_mode": {
+      "type": "string",
+      "enum": ["mihomo-pipe", "socks5", "none"],
+      "default": "none"
+    },
+    "quota_provider": {
+      "type": "string",
+      "enum": ["agy-usage", "none"],
+      "default": "none"
+    },
+    "workspace_dir": { "type": "string" },
+    "ssh_alias_prefix": { "type": "string", "minLength": 1 },
+    "vm_root": { "type": "string", "minLength": 1 },
+    "template_vmx": { "type": "string", "minLength": 1 },
+    "vmrun_path": { "type": "string", "minLength": 1 },
+    "git_exe": { "type": "string", "minLength": 1 },
+    "bare_repo": { "type": "string", "minLength": 1 },
+    "bare_root": { "type": "string", "minLength": 1 },
+    "relay_root": { "type": "string", "minLength": 1 },
+    "t3_exe": { "type": "string" },
+    "mihomo_pipe_name": { "type": "string", "minLength": 1 },
+    "host_vmnet_ip": { "type": "string", "minLength": 1 },
+    "subnet_prefix": { "type": "string", "minLength": 1 },
+    "vm_user": { "type": "string", "minLength": 1 },
+    "base_proxy_port": { "$ref": "#/$defs/port" },
+    "base_tunnel_port": { "$ref": "#/$defs/port" },
+    "cooldown_hours": { "type": "number", "minimum": 0 },
+    "slots": { "type": "integer", "minimum": 1, "maximum": 256 },
+    "proxy_group_pattern": { "type": "string", "minLength": 1 },
+    "ssh_port": { "$ref": "#/$defs/port" },
+    "delay_test_url": { "type": "string", "minLength": 1 },
+    "ip_check_url": { "type": "string", "minLength": 1 },
+    "remember_credentials": { "type": "boolean", "default": false },
+    "codex_gateway": { "$ref": "#/$defs/codexGateway" },
+    "compute": { "$ref": "#/$defs/compute" },
+    "relay": { "$ref": "#/$defs/relay" },
+    "frontend": { "$ref": "#/$defs/frontend" },
+    "proxy": { "$ref": "#/$defs/proxy" },
+    "quota": { "$ref": "#/$defs/quota" },
+    "guard": { "$ref": "#/$defs/guard" },
+    "slots_override": { "$ref": "#/$defs/slotsOverride" }
+  },
+  "required": [
+    "frontend_mode", "proxy_mode", "quota_provider", "vm_root", "template_vmx",
+    "vmrun_path", "bare_repo", "host_vmnet_ip", "subnet_prefix", "vm_user",
+    "base_proxy_port", "base_tunnel_port", "cooldown_hours", "slots",
+    "proxy_group_pattern", "ssh_port", "delay_test_url", "ip_check_url",
+    "codex_gateway"
+  ],
+  "$defs": {
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "codexGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "provider_name": { "type": "string" },
+        "port": { "$ref": "#/$defs/port" },
+        "base_url": { "type": "string" },
+        "model": { "type": "string" },
+        "reasoning": { "type": "string" }
+      },
+      "required": ["enabled", "port"]
+    },
+    "compute": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string", "enum": ["local-vm", "cloud-ssh"], "default": "local-vm" },
+        "vm_root": { "type": "string" },
+        "template_vmx": { "type": "string" },
+        "vmrun_path": { "type": "string" }
+      }
+    },
+    "relay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "remote_git": { "type": "string", "enum": ["local", "remote"], "default": "local" },
+        "bare_repo": { "type": "string" },
+        "bare_root": { "type": "string" },
+        "root_dir": { "type": "string" },
+        "wsl_distro": { "type": "string" },
+        "ssh_alias_prefix": { "type": "string" }
+      }
+    },
+    "frontend": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["t3code", "vscode-ssh", "terminal"], "default": "t3code" },
+        "workspace_dir": { "type": "string" },
+        "adapter": { "type": "string" }
+      }
+    },
+    "proxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["mihomo-pipe", "socks5", "none"], "default": "none" },
+        "base_port": { "$ref": "#/$defs/port" },
+        "pipe_name": { "type": "string" }
+      }
+    },
+    "quota": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string", "enum": ["agy-usage", "none"], "default": "none" }
+      }
+    },
+    "guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cooldown_hours": { "type": "number", "minimum": 0 },
+        "slots": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "base_tunnel_port": { "$ref": "#/$defs/port" },
+        "ssh_port": { "$ref": "#/$defs/port" },
+        "delay_test_url": { "type": "string" },
+        "ip_check_url": { "type": "string" }
+      }
+    },
+    "slotsOverride": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[1-9][0-9]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proxy_port": { "$ref": "#/$defs/port" },
+          "tunnel_port": { "$ref": "#/$defs/port" },
+          "vmx": { "type": "string" }
+        }
+      }
+    }
+  }
+}
