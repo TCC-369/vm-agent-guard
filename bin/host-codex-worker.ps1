@@ -5,7 +5,8 @@ param(
     [switch]$Once,
     [ValidateRange(1, 60)][int]$PollSeconds = 5,
     [ValidateRange(5, 120)][int]$HeartbeatSeconds = 15,
-    [ValidateRange(0, 1440)][int]$IdleExitMinutes = 30
+    [ValidateRange(0, 1440)][int]$IdleExitMinutes = 30,
+    [ValidateRange(1, 1440)][int]$DefaultTimeoutMinutes = 30
 )
 $ErrorActionPreference = 'Stop'
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -19,6 +20,8 @@ $MetricsPath = Join-Path $LogDir 'metrics.jsonl'
 $Branch = "relay/slot-$Slot"
 $RemoteRef = "refs/remotes/local-relay/$Branch"
 $StatusRef = "refs/heads/relay-status/slot-$Slot"
+$ControlRef = "refs/heads/relay-control/slot-$Slot"
+$LockRef = "refs/heads/relay-lock/slot-$Slot"
 $env:GIT_LFS_SKIP_SMUDGE = '1'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
@@ -149,8 +152,46 @@ function Get-TokensUsedFromLines([string[]]$Lines) {
     return 0
 }
 
+function Get-TaskTimeoutSeconds([string]$TaskFile, [int]$DefaultMinutes) {
+    $defaultSec = $DefaultMinutes * 60
+    if (-not (Test-Path -LiteralPath $TaskFile -PathType Leaf)) { return $defaultSec }
+    foreach ($line in @(Get-Content -LiteralPath $TaskFile -TotalCount 5 -ErrorAction SilentlyContinue)) {
+        $m = [regex]::Match(([string]$line).Trim(), '(?i)^Timeout\s*:\s*([1-9][0-9]*)\s*([smh]?)$')
+        if ($m.Success) {
+            $n = [int]$m.Groups[1].Value
+            $u = $m.Groups[2].Value.ToLowerInvariant()
+            if ($u -eq 's') { return [math]::Max(1, $n) }
+            if ($u -eq 'h') { return $n * 3600 }
+            return $n * 60
+        }
+    }
+    return $defaultSec
+}
+
+function Test-CancelRequested {
+    $old = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $GitExe --git-dir $BarePath show-ref --verify --quiet $ControlRef 2>&1 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally { $ErrorActionPreference = $old }
+}
+
+function Clear-BareRef([string]$RefName) {
+    $old = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $GitExe --git-dir $BarePath update-ref -d $RefName 2>&1 | Out-Null
+    } finally { $ErrorActionPreference = $old }
+}
+
 function Get-RemoteBranchSha {
-    $res = Invoke-GitWork -Arguments @('ls-remote', '--heads', 'local-relay', "refs/heads/$Branch")
+    $res = Invoke-GitWork -Arguments @('ls-remote', '--heads', 'local-relay', "refs/heads/$Branch") -AllowFailure
+    if ($res.Code -ne 0) {
+        $direct = Invoke-GitBare -Arguments @('rev-parse', "refs/heads/$Branch") -InputText ''
+        if ($direct -match '^[0-9a-f]{40}$') { return $direct.Trim() }
+        return ''
+    }
     if ([string]::IsNullOrWhiteSpace($res.Text)) { return '' }
     $first = ($res.Text -split '\r?\n' | Where-Object { $_ -match '\S' } | Select-Object -First 1)
     if ($first -match '^([0-9a-f]{40})\s+') { return $Matches[1] }
@@ -174,9 +215,10 @@ $lastProcessedSha = ''
 $lastHeartbeat = [DateTime]::UtcNow.AddSeconds(-$HeartbeatSeconds)
 $lastActivity = [DateTime]::UtcNow
 $stateFile = Join-Path $LogDir "worker-$Slot.sha"
-if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
-    $lastProcessedSha = (Get-Content -LiteralPath $stateFile -Raw -ErrorAction SilentlyContinue).Trim()
-}
+# Do not trust a persisted SHA when a worker is woken after stop-pool. The
+# receiving hook may have force-updated the slot branch while the old worker
+# was being terminated. Re-probe the branch once at startup, then persist the
+# resulting SHA after the task is handled.
 
 try {
     Rotate-LogIfNeeded
@@ -235,7 +277,9 @@ try {
 
             $shortPrompt = "Read ${taskRel} and execute it. For any WSL2 C++/CMake/Ninja build, use native persistent path ~/${Repo}-build-${Slot} (never /tmp or /mnt/d) and wrap it with: flock /tmp/relay-wsl-build.lock ninja -C ~/${Repo}-build-${Slot} -j 4 (skip if no build graph). Ignore /backend-api/codex/models 401 noise. Write ${resultRel} strictly <= 500 chars with 4 sections: 改动文件列表, 核心变更点（3-5条）, 编译/测试命令与 Pass/Fail 结果, 未解决风险/阻塞点 (no big compile logs). Do NOT delete ${taskRel} yourself; the worker removes it automatically."
 
-            Write-WorkerLog "Starting task ($taskRel) sha=$($remoteSha.Substring(0, 7)) mode=$modeLabel"
+            $timeoutSec = Get-TaskTimeoutSeconds $taskPath $DefaultTimeoutMinutes
+            Clear-BareRef $ControlRef
+            Write-WorkerLog "Starting task ($taskRel) sha=$($remoteSha.Substring(0, 7)) mode=$modeLabel timeout=${timeoutSec}s"
             Publish-RelayStatus 'RUNNING'
             $lastHeartbeat = [DateTime]::UtcNow
 
@@ -252,8 +296,9 @@ try {
             }
 
             $allLines = New-Object System.Collections.Generic.List[string]
+            $abortReason = ''
             while ($job.State -eq 'Running') {
-                Wait-Job -Job $job -Timeout $HeartbeatSeconds | Out-Null
+                Wait-Job -Job $job -Timeout ([math]::Min($HeartbeatSeconds, 5)) | Out-Null
                 $chunk = @(Receive-Job -Job $job 2>&1)
                 foreach ($item in $chunk) {
                     $s = [string]$item
@@ -263,8 +308,22 @@ try {
                     }
                 }
                 if ($job.State -eq 'Running') {
-                    Publish-RelayStatus 'RUNNING'
-                    $lastHeartbeat = [DateTime]::UtcNow
+                    if (Test-CancelRequested) {
+                        $abortReason = 'CANCELLED'
+                        Write-WorkerLog "Remote CANCEL signal detected on $ControlRef; stopping runner"
+                        Stop-Job -Job $job -ErrorAction SilentlyContinue
+                        break
+                    }
+                    if (([DateTime]::UtcNow - $taskStart).TotalSeconds -ge $timeoutSec) {
+                        $abortReason = 'TIMEOUT'
+                        Write-WorkerLog "Hard timeout (${timeoutSec}s) exceeded; stopping runner"
+                        Stop-Job -Job $job -ErrorAction SilentlyContinue
+                        break
+                    }
+                    if (([DateTime]::UtcNow - $lastHeartbeat).TotalSeconds -ge $HeartbeatSeconds) {
+                        Publish-RelayStatus 'RUNNING'
+                        $lastHeartbeat = [DateTime]::UtcNow
+                    }
                 }
             }
             $finalChunk = @(Receive-Job -Job $job 2>&1)
@@ -281,6 +340,31 @@ try {
             Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
             $tokensUsed = Get-TokensUsedFromLines $allLines.ToArray()
             $elapsedSec = ([DateTime]::UtcNow - $taskStart).TotalSeconds
+
+            if ($abortReason) {
+                Clear-BareRef $ControlRef
+                Clear-BareRef $LockRef
+                $tailLines = @($allLines.ToArray() | Select-Object -Last 20) -join "`n"
+                $abortMd = "## Status: $abortReason`n`n- Slot: $Slot`n- Elapsed: $([math]::Round($elapsedSec, 1))s (limit ${timeoutSec}s)`n- Tokens: $tokensUsed`n`n## Tail Log`n``````text`n$tailLines`n```````n"
+                New-Item -ItemType Directory -Force -Path (Join-Path $WorkDir '.relay') | Out-Null
+                [IO.File]::WriteAllText((Join-Path $WorkDir ($resultRel -replace '/', '\')), $abortMd, [Text.UTF8Encoding]::new($false))
+                foreach ($tf in @((Join-Path $WorkDir '.relay\TASK.md'), (Join-Path $WorkDir '.relay\CODEX_TASK.md'))) {
+                    if (Test-Path -LiteralPath $tf -PathType Leaf) { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue }
+                }
+                $null = Invoke-GitWork -Arguments @('add', '-A', '--', ':!.relay/LAST_SESSION_ID', ':!.relay/.last_slot')
+                $null = Invoke-GitWork -Arguments @('commit', '--allow-empty', '-m', "relay: slot-$Slot $($abortReason.ToLowerInvariant())")
+                $null = Invoke-GitWork -Arguments @('push', 'local-relay', "HEAD:refs/heads/$Branch")
+                $pushedSha = (Invoke-GitWork -Arguments @('rev-parse', 'HEAD')).Text.Trim()
+                Append-Metric -Mode $modeLabel -DurationSec $elapsedSec -TokensUsed $tokensUsed -FilesChanged 0 -Status $abortReason.ToLowerInvariant()
+                $lastProcessedSha = $pushedSha
+                $lastActivity = [DateTime]::UtcNow
+                [IO.File]::WriteAllText($stateFile, "$pushedSha`n", [Text.UTF8Encoding]::new($false))
+                Publish-RelayStatus 'IDLE'
+                $lastHeartbeat = [DateTime]::UtcNow
+                if ($Once) { break }
+                continue
+            }
+
             if ($jobState -eq 'Failed' -or $jobError) {
                 Append-Metric -Mode $modeLabel -DurationSec $elapsedSec -TokensUsed $tokensUsed -FilesChanged 0 -Status 'error'
                 throw "Runner failed: $jobError"

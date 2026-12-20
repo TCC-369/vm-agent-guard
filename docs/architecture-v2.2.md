@@ -109,7 +109,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\host\connect-vm-relay.ps1 
 ```
 
 ```bash
-# 5. VM / 实体机侧日常派单闭环
+# 5. VM / 实体机侧日常一键闭环（自动抢槽 -> 推送 -> 等待 -> 拉回结果）
 relay-log all
-relay-out --slot auto && relay-wait --slot 1
+relay-run
+
+# 若 Agent 跑偏或死循环，远程一键急停并释放槽位：
+relay-cancel
 ```

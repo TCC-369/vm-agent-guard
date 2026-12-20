@@ -48,7 +48,7 @@ $guestDirCandidates = @(
 $GuestDir = $guestDirCandidates | Select-Object -First 1
 if (-not $GuestDir) { throw 'Missing guest scripts directory.' }
 
-$tools = @('relay-pick', 'relay-out', 'relay-log', 'relay-wait', 'relay-in', 'setup-vm-relay.sh')
+$tools = @('relay-pick', 'relay-out', 'relay-log', 'relay-wait', 'relay-in', 'relay-run', 'relay-cancel', 'setup-vm-relay.sh')
 foreach ($t in $tools) {
     $p = Join-Path $GuestDir $t
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {

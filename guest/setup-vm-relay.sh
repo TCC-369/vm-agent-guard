@@ -49,7 +49,7 @@ while (($#)); do
 done
 
 mkdir -p "$BIN_DIR"
-for tool in relay-pick relay-out relay-log relay-wait relay-in; do
+for tool in relay-pick relay-out relay-log relay-wait relay-in relay-run relay-cancel; do
   src="$SCRIPT_DIR/$tool"
   if [[ ! -f "$src" ]]; then
     echo "[setup-vm-relay] missing source script: $src" >&2
@@ -58,7 +58,7 @@ for tool in relay-pick relay-out relay-log relay-wait relay-in; do
   install -m 0755 "$src" "$BIN_DIR/.${tool}.tmp"
   mv -f "$BIN_DIR/.${tool}.tmp" "$BIN_DIR/$tool"
 done
-echo "[setup-vm-relay] installed relay-{pick,out,log,wait,in} -> $BIN_DIR"
+echo "[setup-vm-relay] installed relay-{pick,out,log,wait,in,run,cancel} -> $BIN_DIR"
 
 # Ensure BIN_DIR is on PATH in ~/.bashrc (idempotent)
 BASHRC="${HOME}/.bashrc"

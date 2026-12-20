@@ -7,7 +7,7 @@ if (-not $InstallDir) { $InstallDir = Join-Path $RepoRoot 'runtime' }
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 # 1) Copy host scripts & guest relay tools
-foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','git-only-gate.py','sync-ssh-config.ps1','setup-host-admin.ps1','setup-host-relay.ps1','install-git-gate.ps1','connect-vm-relay.ps1','connect-agent-gateway.ps1','build-icon.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
+foreach ($f in @('vm-guard.ps1','agy-gui.ps1','fetch-quota.ps1','git-only-gate.ps1','git-only-gate.py','sync-ssh-config.ps1','setup-host-admin.ps1','setup-host-relay.ps1','install-git-gate.ps1','connect-vm-relay.ps1','connect-agent-gateway.ps1','set-runner-preset.ps1','build-icon.ps1','clone-vm.ps1','bootstrap-vm.ps1','build-template-cloudinit.ps1')) {
     Copy-Item -Path (Join-Path "$RepoRoot\host" $f) -Destination (Join-Path $InstallDir $f) -Force
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $InstallDir 'guest') | Out-Null

@@ -28,11 +28,31 @@ function Publish-Stopped([int]$SlotNumber) {
     $p.StandardInput.BaseStream.Flush(); $p.StandardInput.BaseStream.Close()
     $blob = $p.StandardOutput.ReadToEnd().Trim(); $null = $p.StandardError.ReadToEnd(); $p.WaitForExit()
     if ($p.ExitCode -ne 0 -or -not $blob) { return }
-    $tree = "100644 blob $blob`tstatus.txt`n" | & $GitExe --git-dir $BarePath mktree 2>&1
-    if ($LASTEXITCODE -ne 0) { return }
-    $commit = "relay-status slot-$SlotNumber STOPPED $stamp" | & $GitExe --git-dir $BarePath commit-tree ([string]$tree).Trim() 2>&1
-    if ($LASTEXITCODE -ne 0) { return }
-    & $GitExe --git-dir $BarePath update-ref "refs/heads/relay-status/slot-$SlotNumber" ([string]$commit).Trim() | Out-Null
+    $treeInput = "100644 blob $blob`tstatus.txt`n"
+    $treePsi = [Diagnostics.ProcessStartInfo]::new()
+    $treePsi.FileName = $GitExe
+    $treePsi.Arguments = "--git-dir `"$BarePath`" mktree"
+    $treePsi.UseShellExecute = $false; $treePsi.CreateNoWindow = $true
+    $treePsi.RedirectStandardInput = $true; $treePsi.RedirectStandardOutput = $true; $treePsi.RedirectStandardError = $true
+    $treeProc = [Diagnostics.Process]::Start($treePsi)
+    $treeBytes = [Text.Encoding]::UTF8.GetBytes($treeInput)
+    $treeProc.StandardInput.BaseStream.Write($treeBytes, 0, $treeBytes.Length)
+    $treeProc.StandardInput.BaseStream.Close()
+    $tree = $treeProc.StandardOutput.ReadToEnd().Trim(); $null = $treeProc.StandardError.ReadToEnd(); $treeProc.WaitForExit()
+    if ($treeProc.ExitCode -ne 0 -or -not $tree) { return }
+    $commitInput = "relay-status slot-$SlotNumber STOPPED $stamp`n"
+    $commitPsi = [Diagnostics.ProcessStartInfo]::new()
+    $commitPsi.FileName = $GitExe
+    $commitPsi.Arguments = "--git-dir `"$BarePath`" commit-tree $tree"
+    $commitPsi.UseShellExecute = $false; $commitPsi.CreateNoWindow = $true
+    $commitPsi.RedirectStandardInput = $true; $commitPsi.RedirectStandardOutput = $true; $commitPsi.RedirectStandardError = $true
+    $commitProc = [Diagnostics.Process]::Start($commitPsi)
+    $commitBytes = [Text.Encoding]::UTF8.GetBytes($commitInput)
+    $commitProc.StandardInput.BaseStream.Write($commitBytes, 0, $commitBytes.Length)
+    $commitProc.StandardInput.BaseStream.Close()
+    $commit = $commitProc.StandardOutput.ReadToEnd().Trim(); $null = $commitProc.StandardError.ReadToEnd(); $commitProc.WaitForExit()
+    if ($commitProc.ExitCode -ne 0 -or -not $commit) { return }
+    & $GitExe --git-dir $BarePath update-ref "refs/heads/relay-status/slot-$SlotNumber" $commit | Out-Null
 }
 
 foreach ($pidFile in (Get-ChildItem -LiteralPath $LogDir -Filter 'worker-*.pid' -File -ErrorAction SilentlyContinue)) {
@@ -42,6 +62,10 @@ foreach ($pidFile in (Get-ChildItem -LiteralPath $LogDir -Filter 'worker-*.pid' 
         $proc = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
         if ($proc -and $proc.ProcessName -match 'powershell|pwsh') {
             Stop-Process -Id $pidValue -Force -ErrorAction SilentlyContinue
+            for ($wait = 0; $wait -lt 20; $wait++) {
+                if (-not (Get-Process -Id $pidValue -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 100
+            }
         }
     }
     Remove-Item -LiteralPath $pidFile.FullName -Force -ErrorAction SilentlyContinue

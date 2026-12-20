@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-slot="1"
+slot=""
 remote=""
 while (($#)); do
   case "$1" in
@@ -13,6 +13,14 @@ while (($#)); do
     *) echo "usage: relay-in [--slot N] [--remote NAME]" >&2; exit 2 ;;
   esac
 done
+
+if [[ -z "$slot" ]]; then
+  if [[ -f .relay/.last_slot ]]; then
+    slot=$(tr -d '[:space:]' < .relay/.last_slot)
+  else
+    slot="1"
+  fi
+fi
 
 if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
   echo "[relay-in] invalid slot '$slot' (expected positive integer)" >&2

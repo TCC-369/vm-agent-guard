@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.2
+
+- Added remote emergency stop (`guest/relay-cancel`) via `refs/heads/relay-control/slot-<N>` — worker kills the running job, writes `CANCELLED` to `.relay/RESULT.md`, releases the slot lock, and returns to `IDLE`.
+- Added `.relay/.last_slot` tracking in `relay-out` (auto-read by `relay-wait`, `relay-in`, and `relay-cancel`) plus one-command `guest/relay-run` (`auto-pick -> push -> wait -> sync`).
+- Added hard timeout circuit breaker (`Timeout: <N>m|<N>s` in task header, default 30m) in `host-codex-worker.ps1` to prevent runaway token burn.
+- Added preset runner template generator (`host/set-runner-preset.ps1`: `codex`, `claude`, `gemini`, `magpie`, `custom`) wired into the GUI `Connect Agent` selector.
+- Added compact `账本` (`metrics.jsonl` summary dialog) and `体检` (one-click environment doctor dialog) buttons to `host/agy-gui.ps1`.
+- Added 4 execution-level automated verification suites (`tests/test-relay-e2e.ps1`, `tests/test-gui-smoke.ps1`, `tests/test-integrations.ps1`, `tests/test-live-smoke.ps1`) covering 8 sandboxed relay E2E scenarios, headless STA WPF smoke, Mock Mihomo/Gateway external boundaries, and read-only live host probes.
+- Fixed Mihomo Named Pipe probing (`Test-MihomoPipeAvailable` via `\\.\pipe\` enumeration instead of connection-stealing `Test-Path`), strict fast-fail when an explicitly configured `mihomo_pipe_name` is offline, `post-receive` `GIT_DIR` leak on auto-wake, `relay-pick` accepting `STOPPED` slots, and `stop-pool` / worker status races.
+
 ## v0.2.1
 
 - Upgraded `host/agy-gui.ps1` into a multi-agent workspace console: mainstream Agent selector (`Codex / GPT`, `Claude Code`, `Gemini / AGY`, `Custom Gateway / CLI`), one-click `Connect Agent` (`host/connect-agent-gateway.ps1`), one-click `Setup Relay` (`host/connect-vm-relay.ps1`, supporting both local VMs via `-Slot` and non-VM physical/cloud machines via `-TargetHost`), auto-quota fetch on startup/slot switch with a 45s timeout watchdog, null-safe toast completion fix, and shutdown-only quota badge.

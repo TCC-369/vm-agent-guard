@@ -30,10 +30,13 @@ if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 
+mkdir -p .relay
+printf '%s\n' "$slot" > .relay/.last_slot
+
 branch="relay/slot-${slot}"
 prev_branch=$(git rev-parse --abbrev-ref HEAD)
 git checkout -B "$branch"
-git add -A
+git add -A -- ':!.relay/.last_slot' ':!.relay/LAST_SESSION_ID'
 git commit -m "wip: handoff slot-${slot} from ${prev_branch} $(date +%Y%m%d-%H%M)" --allow-empty
 GIT_LFS_SKIP_SMUDGE=1 git push -f "$remote" "${branch}:refs/heads/${branch}"
 echo ">>> dispatched slot-${slot} (from ${prev_branch}) to ${remote}/${branch}"

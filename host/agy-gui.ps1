@@ -14,6 +14,7 @@ $FetchScript          = Join-Path $PSScriptRoot "fetch-quota.ps1"
 $BootstrapScript      = Join-Path $PSScriptRoot "bootstrap-vm.ps1"
 $ConnectRelayScript   = Join-Path $PSScriptRoot "connect-vm-relay.ps1"
 $ConnectGatewayScript = Join-Path $PSScriptRoot "connect-agent-gateway.ps1"
+$RunnerPresetScript   = Join-Path $PSScriptRoot "set-runner-preset.ps1"
 $StateFile       = Join-Path $DataDir "state.json"
 $QuotaFile       = Join-Path $DataDir "quota.json"
 $CredFile        = Join-Path $DataDir "vm-cred.dpapi"
@@ -43,7 +44,8 @@ if (-not $FrontendAdapter) {
 $script:FrontendAdapter = $FrontendAdapter
 $script:FrontendAdapterId = [string]$FrontendAdapter.id
 $script:FrontendLabel = [string]$FrontendAdapter.label
-$PipeName    = if ($cfg.mihomo_pipe_name) { [string]$cfg.mihomo_pipe_name } else { "MihomoParty\mihomo" }
+$PipeNameConfigured = [bool]$cfg.mihomo_pipe_name
+$PipeName    = if ($PipeNameConfigured) { [string]$cfg.mihomo_pipe_name } else { "MihomoParty\mihomo" }
 $DelayUrl    = if ($cfg.delay_test_url -and $cfg.delay_test_url -notlike "<*>") { [string]$cfg.delay_test_url } else { "http://www.gstatic.com/generate_204" }
 $SlotCount   = if ($cfg.slots -and [int]$cfg.slots -gt 0) { [int]$cfg.slots } else { 5 }
 $AutoProxyGroupDiscovery = -not [bool]$cfg.proxy_group_pattern
@@ -80,6 +82,8 @@ $script:LastDetail = ""
 $script:SuppressSlotChange = $false
 $script:SlotNodes = @{}
 $script:NodeDelays = @{}
+$script:HeadlessTest = ($env:AGYGUARD_HEADLESS_TEST -eq '1')
+$script:HeadlessDialogs = [System.Collections.Generic.List[string]]::new()
 
 # ===== 色彩辅助 =====
 $BrushConv = New-Object System.Windows.Media.BrushConverter
@@ -144,11 +148,24 @@ function Format-ResetHint([string]$ResetUtc, [double]$Percent = 100) {
 }
 
 $script:PipeName = $PipeName
+$script:PipeNameConfigured = $PipeNameConfigured
+function Test-MihomoPipeAvailable([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    try {
+        $entry = Get-ChildItem '\\.\pipe\' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq $Name } |
+            Select-Object -First 1
+        return ($null -ne $entry)
+    } catch {
+        return $false
+    }
+}
 function Resolve-MihomoPipe {
-    if ($script:PipeName -and (Test-Path "\\.\pipe\$($script:PipeName)")) { return $script:PipeName }
+    if ($script:PipeName -and (Test-MihomoPipeAvailable $script:PipeName)) { return $script:PipeName }
+    if ($script:PipeNameConfigured) { return $script:PipeName }
     $candidates = @($script:PipeName, 'MihomoParty\mihomo', 'Sparkle\mihomo', 'verge-mihomo', 'mihomo') | Where-Object { $_ } | Select-Object -Unique
     foreach ($c in $candidates) {
-        if (Test-Path "\\.\pipe\$c") { $script:PipeName = $c; return $c }
+        if (Test-MihomoPipeAvailable $c) { $script:PipeName = $c; return $c }
     }
     try {
         $found = Get-ChildItem '\\.\pipe\' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)mihomo|verge-mihomo|clash' } | Select-Object -First 1
@@ -873,17 +890,23 @@ function Read-VmCredDpapi {
                 <Grid Margin="2,0,0,12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="16" />
+                        <ColumnDefinition Width="12" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition />
-                        <ColumnDefinition Width="74" />
-                        <ColumnDefinition Width="8" />
-                        <ColumnDefinition Width="80" />
+                        <ColumnDefinition Width="52" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="52" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="66" />
                     </Grid.ColumnDefinitions>
                     <CheckBox x:Name="ChkNoGui" Content="无头启动" IsChecked="True" Style="{StaticResource TogglePill}" />
                     <CheckBox x:Name="ChkForce" Grid.Column="2" Content="跳过冷却" IsChecked="False" Style="{StaticResource TogglePill}" />
-                    <Button x:Name="BtnTerminal" Grid.Column="4" Content="终端" Style="{StaticResource GlassBtn}" Height="29" FontSize="11.2" Foreground="#9CA4B5" />
-                    <Button x:Name="BtnSetupKey" Grid.Column="6" Content="配免密" Style="{StaticResource GlassBtn}" Height="29" FontSize="11.2" />
+                    <Button x:Name="BtnMetrics" Grid.Column="4" Content="账本" Style="{StaticResource GlassBtn}" Height="29" FontSize="11" Foreground="#93C5FD" />
+                    <Button x:Name="BtnDoctor" Grid.Column="6" Content="体检" Style="{StaticResource GlassBtn}" Height="29" FontSize="11" Foreground="#34D399" />
+                    <Button x:Name="BtnTerminal" Grid.Column="8" Content="终端" Style="{StaticResource GlassBtn}" Height="29" FontSize="11" Foreground="#9CA4B5" />
+                    <Button x:Name="BtnSetupKey" Grid.Column="10" Content="配免密" Style="{StaticResource GlassBtn}" Height="29" FontSize="11" />
                 </Grid>
 
                 <!-- 通用 Agent 通道与一键接力打通 -->
@@ -962,7 +985,7 @@ $names = @(
     "BdQuotaSrc","TxtQuotaSrc","TxtQuotaTime","BtnQuotaRefresh",
     "BarGem5h","TxtGem5hPct","TxtGem5hRst","BarGemWk","TxtGemWkPct","TxtGemWkRst",
     "Bar3p5h","Txt3p5hPct","Txt3p5hRst","Bar3pWk","Txt3pWkPct","Txt3pWkRst",
-    "BtnStart","BtnStop","ChkNoGui","ChkForce","BtnTerminal","BtnSetupKey",
+    "BtnStart","BtnStop","ChkNoGui","ChkForce","BtnMetrics","BtnDoctor","BtnTerminal","BtnSetupKey",
     "CmbAgent","BtnConnectAgent","BtnRelaySetup",
     "BtnT3","BtnTunnel","BtnRefresh","BdToast","DotToast","TxtToast"
 )
@@ -981,6 +1004,10 @@ function Set-Toast([string]$Msg, $Color = $bMuted) {
 }
 
 function Show-DarkDialog([string]$Title, [string]$Body, [bool]$Confirm = $false) {
+    if ($script:HeadlessTest) {
+        [void]$script:HeadlessDialogs.Add([string]$Title)
+        return $true
+    }
     [xml]$dx = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -1336,7 +1363,10 @@ function Update-UI {
     $script:SuppressSlotChange = $true
     $sel = $uiCmbSlot.SelectedIndex
     if ($sel -lt 0) { $sel = 0 }
-    $running = @((& $Vmrun list 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    $running = @()
+    if ($Vmrun -and ((Get-Command $Vmrun -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $Vmrun -PathType Leaf))) {
+        $running = @((& $Vmrun list 2>$null) | Select-Object -Skip 1 | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+    }
     $runningSet = @{}
     foreach ($rv in $running) { $runningSet[$rv.ToLowerInvariant()] = $true }
 
@@ -1792,11 +1822,79 @@ $uiBtnRelaySetup.Add_Click({
     Run-Bg "一键打通 Slot $slot" $ConnectRelayScript @("-Slot", "$slot")
 })
 
+$uiBtnMetrics.Add_Click({
+    $roots = @(
+        $(if ($cfg.relay_root) { [string]$cfg.relay_root }),
+        $(if ($cfg.relay -and $cfg.relay.root_dir) { [string]$cfg.relay.root_dir }),
+        (Join-Path $Root "RelayWorkers"),
+        "D:\RelayWorkers"
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | Select-Object -Unique
+    $entries = @()
+    foreach ($rDir in $roots) {
+        foreach ($mf in (Get-ChildItem -LiteralPath $rDir -Filter "metrics.jsonl" -Recurse -File -ErrorAction SilentlyContinue)) {
+            foreach ($line in @(Get-Content -LiteralPath $mf.FullName -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    try { $entries += ($line | ConvertFrom-Json) } catch {}
+                }
+            }
+        }
+    }
+    if ($entries.Count -eq 0) {
+        [void](Show-DarkDialog "任务账本 (metrics.jsonl)" "暂无任务记录。`r`n`r`n宿主机 Worker 完成任务后会自动写入 <RelayRoot>\<项目>\logs\metrics.jsonl。" $false)
+        return
+    }
+    $okCnt = @($entries | Where-Object { $_.status -eq 'ok' }).Count
+    $totTok = ($entries | Measure-Object -Property tokens_used -Sum).Sum
+    $avgDur = [math]::Round((($entries | Measure-Object -Property duration_sec -Average).Average), 1)
+    $rate = [math]::Round(($okCnt * 100.0 / $entries.Count), 1)
+    $lines = @(
+        "总任务：$($entries.Count) 单 · 成功率：${rate}% ($okCnt/$($entries.Count))",
+        "累计 Token：$totTok · 平均耗时：${avgDur}s",
+        ""
+    )
+    foreach ($grp in ($entries | Group-Object repo)) {
+        $gTok = ($grp.Group | Measure-Object -Property tokens_used -Sum).Sum
+        $lines += "• $($grp.Name)：$($grp.Count) 单 · $gTok tokens"
+    }
+    $lines += ""
+    $lines += "最近 5 单："
+    foreach ($e in ($entries | Select-Object -Last 5)) {
+        $lines += "  [$($e.status)] $($e.repo)#$($e.slot) ($($e.mode)) · $($e.duration_sec)s · $($e.tokens_used) tok"
+    }
+    [void](Show-DarkDialog "任务账本 (metrics.jsonl)" ($lines -join "`r`n") $false)
+})
+
+$uiBtnDoctor.Add_Click({
+    $lines = @()
+    $bareRoot = if ($cfg.bare_root) { [string]$cfg.bare_root } elseif ($cfg.relay -and $cfg.relay.bare_root) { [string]$cfg.relay.bare_root } elseif ($cfg.bare_repo) { Split-Path -Parent ([string]$cfg.bare_repo) } else { "" }
+    if ($bareRoot -and (Test-Path -LiteralPath $bareRoot -PathType Container)) {
+        $repos = @(Get-ChildItem -LiteralPath $bareRoot -Directory -Filter "*.git" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+        $lines += "[OK] 裸仓目录：$bareRoot（$($repos -join ', ')）"
+    } else {
+        $lines += "[WARN] 裸仓目录未配置或不存在：$bareRoot"
+    }
+    $pipeNow = Resolve-MihomoPipe
+    $pipeOk = if ($pipeNow) { Test-Path "\\.\pipe\$pipeNow" } else { $false }
+    $lines += if ($pipeOk) { "[OK] 代理管道：$pipeNow" } else { "[INFO] 代理模式：$ProxyMode（未检测到 Mihomo 管道）" }
+    $gwPort = if ($cfg.codex_gateway -and $cfg.codex_gateway.port) { [int]$cfg.codex_gateway.port } else { 3425 }
+    $gwOk = Test-TcpPort "127.0.0.1" $gwPort 800
+    $lines += if ($gwOk) { "[OK] 本地网关 127.0.0.1:$gwPort 在线" } else { "[INFO] 本地网关 127.0.0.1:$gwPort 未监听" }
+    $vmrunOk = ($Vmrun -and (Test-Path -LiteralPath $Vmrun -PathType Leaf))
+    $lines += if ($vmrunOk) { "[OK] vmrun：$Vmrun" } else { "[INFO] 未检测到 vmrun（纯实体机模式可忽略）" }
+    $gitCmd = (Get-Command git.exe -ErrorAction SilentlyContinue).Source
+    $lines += if ($gitCmd) { "[OK] Git：$gitCmd" } else { "[WARN] 未在 PATH 找到 git.exe" }
+    [void](Show-DarkDialog "环境一键体检" ($lines -join "`r`n") $false)
+})
+
 $uiBtnConnectAgent.Add_Click({
     $slot = Get-Slot
     $selItem = $uiCmbAgent.SelectedItem
-    $agentId = if ($selItem -and $selItem.Tag) { [string]$selItem.Tag } else { "magpie-codex" }
+    $agentId = if ($selItem -and $selItem.Tag) { [string]$selItem.Tag } else { "openai-codex" }
     $agentLabel = if ($selItem -and $selItem.Content) { [string]$selItem.Content } else { $agentId }
+    $presetMap = @{ "openai-codex" = "codex"; "claude-code" = "claude"; "gemini-agy" = "gemini"; "custom-cli" = $(if ($cfg.codex_gateway -and $cfg.codex_gateway.enabled) { "magpie" } else { "custom" }) }
+    if ((Test-Path -LiteralPath $RunnerPresetScript -PathType Leaf) -and $presetMap.ContainsKey($agentId)) {
+        try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $RunnerPresetScript -Preset $presetMap[$agentId] | Out-Null } catch {}
+    }
     $a = @("-Slot", "$slot", "-AgentProfile", $agentId)
     if ($agentId -eq "custom-cli") { $a += "-OpenRunnerConfig" }
     Run-Bg "接入 $agentLabel" $ConnectGatewayScript $a
@@ -1807,4 +1905,9 @@ $window.Add_Loaded({
     Update-UI
     Try-AutoFetchQuota (Get-Slot)
 })
-[void]$window.ShowDialog()
+if ($script:HeadlessTest) {
+    $window.UpdateLayout()
+    Update-UI
+} else {
+    [void]$window.ShowDialog()
+}

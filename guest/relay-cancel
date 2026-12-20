@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+slot=""
+remote=""
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-cancel [--slot N] [--remote NAME]" >&2; exit 0 ;;
+    *) echo "usage: relay-cancel [--slot N] [--remote NAME]" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -z "$slot" ]]; then
+  if [[ -f .relay/.last_slot ]]; then
+    slot=$(tr -d '[:space:]' < .relay/.last_slot)
+  else
+    slot="1"
+  fi
+fi
+if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[relay-cancel] invalid slot '$slot' (expected positive integer)" >&2
+  exit 2
+fi
+
+if [[ -z "$remote" ]]; then
+  remote=$(git remote | grep -x 'local-relay' || git remote | head -n 1 || true)
+fi
+if [[ -z "$remote" ]]; then
+  echo "[relay-cancel] no Git remote configured" >&2
+  exit 1
+fi
+
+ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+blob=$(printf 'action=CANCEL\nslot=%s\nts=%s\n' "$slot" "$ts" | git hash-object -w --stdin)
+tree=$(printf '100644 blob %s\tcontrol.txt\n' "$blob" | git mktree)
+commit=$(printf 'relay-cancel slot-%s %s\n' "$slot" "$ts" | git commit-tree "$tree")
+GIT_LFS_SKIP_SMUDGE=1 git push -f -q "$remote" "${commit}:refs/heads/relay-control/slot-${slot}"
+relay-pick --release "$slot" --force --remote "$remote" 2>/dev/null || true
+echo "[relay-cancel] sent remote CANCEL signal to ${remote} slot-${slot} (worker will stop runner and return to IDLE)"

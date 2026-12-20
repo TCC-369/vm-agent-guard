@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# One-command full relay loop: auto-pick slot -> push -> wait -> sync result
+slot="auto"
+timeout_sec="600"
+remote=""
+while (($#)); do
+  case "$1" in
+    --slot) slot="${2:?missing value for --slot}"; shift 2 ;;
+    --slot=*) slot="${1#*=}"; shift ;;
+    --timeout) timeout_sec="${2:?missing value for --timeout}"; shift 2 ;;
+    --timeout=*) timeout_sec="${1#*=}"; shift ;;
+    --remote) remote="${2:?missing value for --remote}"; shift 2 ;;
+    --remote=*) remote="${1#*=}"; shift ;;
+    -h|--help) echo "usage: relay-run [--slot <N|auto>] [--timeout SEC] [--remote NAME]" >&2; exit 0 ;;
+    *) echo "usage: relay-run [--slot <N|auto>] [--timeout SEC] [--remote NAME]" >&2; exit 2 ;;
+  esac
+done
+
+out_args=(--slot "$slot")
+wait_args=(--timeout "$timeout_sec")
+in_args=()
+if [[ -n "$remote" ]]; then
+  out_args+=(--remote "$remote")
+  wait_args+=(--remote "$remote")
+  in_args+=(--remote "$remote")
+fi
+
+relay-out "${out_args[@]}"
+chosen="1"
+if [[ -f .relay/.last_slot ]]; then
+  chosen=$(tr -d '[:space:]' < .relay/.last_slot)
+fi
+relay-wait --slot "$chosen" "${wait_args[@]}"
+relay-in --slot "$chosen" "${in_args[@]}"

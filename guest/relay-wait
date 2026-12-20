@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-slot="1"
+slot=""
 timeout_sec="600"
 remote=""
 pos=()
@@ -18,6 +18,14 @@ while (($#)); do
     *) pos+=("$1"); shift ;;
   esac
 done
+
+if [[ -z "$slot" ]]; then
+  if [[ -f .relay/.last_slot ]]; then
+    slot=$(tr -d '[:space:]' < .relay/.last_slot)
+  else
+    slot="1"
+  fi
+fi
 
 if (( ${#pos[@]} >= 1 )); then timeout_sec="${pos[0]}"; fi
 if ! [[ "$slot" =~ ^[1-9][0-9]*$ ]]; then
